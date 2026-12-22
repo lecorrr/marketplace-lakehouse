@@ -15,7 +15,7 @@ from pyiceberg.catalog import Catalog
 from marketplace_lakehouse.contracts import TableContract
 from marketplace_lakehouse.contracts.bronze import EVENT_COLUMNS, REJECTED, with_origin
 from marketplace_lakehouse.errors import SourceError
-from marketplace_lakehouse.lake.bronze import BRONZE, open_bronze
+from marketplace_lakehouse.lake.bronze import BRONZE, UNFINISHED, open_bronze
 from marketplace_lakehouse.lake.tables import LakeTable
 from marketplace_lakehouse.loads.result import Loaded
 from marketplace_lakehouse.sources.events import to_rows, unknown_fields
@@ -48,16 +48,15 @@ def load_events(
             messages = topics.read(topic, partition, start, end, room)
             parts.append(_to_rows(messages, partition, contract))
             unknown.update(unknown_fields([message.value for message in messages], contract))
-            reached = messages[-1].offset + 1 if messages else end
-            if reached < end:
-                left[partition] = (reached, end)
+            if messages and len(messages) >= room and messages[-1].offset + 1 < end:
+                left[partition] = (messages[-1].offset + 1, end)
             else:
                 del left[partition]
             room -= len(messages)
             if room <= 0:
                 break
         batch = pa.concat_tables(parts)
-        rows += table.append([batch])
+        rows += table.append([batch], {UNFINISHED: "true"} if left else {})
         rejected += batch.num_rows - batch[REJECTED.name].null_count
     for field in sorted(unknown):
         _LOG.warning("%s.%s is not in the contract and is not loaded", contract.table, field)

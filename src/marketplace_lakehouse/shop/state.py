@@ -39,6 +39,7 @@ class Orders:
 
     id: Ints
     prepaid: Flags
+    placed_at: Ints
     confirmed_at: Ints
     shipped_at: Ints
     delivered_at: Ints
@@ -50,6 +51,7 @@ class Items:
     id: Ints
     order: Ints
     seller: Ints
+    category: Ints
     quantity: Ints
     unit_price: Ints
     shipped_at: Ints

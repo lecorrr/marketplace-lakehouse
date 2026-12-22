@@ -5,18 +5,17 @@ from __future__ import annotations
 import json
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from typing import Any
 
 import pyarrow as pa
 import pyarrow.compute as pc
 
 from marketplace_lakehouse.contracts import Column, TableContract
-from marketplace_lakehouse.contracts.bronze import CHANGE_COLUMNS
+from marketplace_lakehouse.contracts.bronze import CHANGE_COLUMNS, with_origin
 from marketplace_lakehouse.errors import ContractError, SourceError
 from marketplace_lakehouse.sources.messages import Message
 
-_ROW_OPERATIONS = {"r", "c", "u", "d"}
+_OPERATIONS = {"r", "c", "u", "d", "t"}
 
 
 @dataclass(frozen=True)
@@ -39,12 +38,8 @@ def to_rows(messages: Sequence[Message], contract: TableContract) -> pa.Table:
         "_lsn": [change.lsn for change in changes],
         "_committed_at": [change.committed_us for change in changes],
         "_offset": [message.offset for message in messages],
-        "_loaded_at": [datetime.now(UTC)] * len(changes),
     }
-    return pa.table(
-        [*shared, *(pa.array(origin[field.name], field.type) for field in CHANGE_COLUMNS)],
-        schema=pa.schema([*contract.arrow_schema, *CHANGE_COLUMNS]),
-    )
+    return with_origin(pa.table(shared, schema=contract.arrow_schema), CHANGE_COLUMNS, **origin)
 
 
 def _parse(message: Message, contract: TableContract) -> _Change:
@@ -53,26 +48,28 @@ def _parse(message: Message, contract: TableContract) -> _Change:
         event = json.loads(message.value)
         operation, source = event["op"], event["source"]
         lsn, committed_us = source["lsn"], source["ts_us"]
-        if operation == "t":
-            raise SourceError(
-                f"{where}: the shop emptied the table, and the log does not say which rows it "
-                f"had. `mlh recapture --anew {contract.table}` begins it again"
-            )
-        if operation not in _ROW_OPERATIONS:
+        if operation not in _OPERATIONS:
             raise SourceError(f"{where}: unknown operation {operation!r}")
-        if operation == "d":
-            row = _deleted(json.loads(message.key or b""), contract)
-        else:
-            row = _checked(event["after"], contract, where)
+        row = _row(operation, message.key, event, contract, where)
+        if row[contract.key] is None and operation != "t":
+            raise SourceError(f"{where}: {contract.key} is missing")
     except (ValueError, KeyError, TypeError) as error:
         raise SourceError(f"{where}: not a Debezium change: {error!r}") from error
     return _Change(operation, lsn, committed_us, row)
 
 
-def _deleted(key: dict[str, Any], contract: TableContract) -> dict[str, Any]:
-    """Only the key. PostgreSQL logs nothing else of a deleted row, and Debezium fills the rest of
-    `before` with zeros and 1970, which would pass for real prices and dates."""
-    return dict.fromkeys(contract.column_names) | {contract.key: key[contract.key]}
+def _row(
+    operation: str, key: bytes | None, event: dict[str, Any], contract: TableContract, where: str
+) -> dict[str, Any]:
+    """Of a deleted row only the key: PostgreSQL logs nothing else of it, and Debezium fills the
+    rest of `before` with zeros and 1970, which would pass for real prices and dates. Of an
+    emptied table nothing at all."""
+    nothing = dict.fromkeys(contract.column_names)
+    if operation == "t":
+        return nothing
+    if operation == "d":
+        return nothing | {contract.key: json.loads(key or b"")[contract.key]}
+    return _checked(event["after"], contract, where)
 
 
 def _checked(after: dict[str, Any], contract: TableContract, where: str) -> dict[str, Any]:

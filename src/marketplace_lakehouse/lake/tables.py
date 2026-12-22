@@ -1,11 +1,11 @@
-"""Append-only Iceberg tables that know how far they have been loaded.
+"""Iceberg tables that know how far they have been loaded.
 
 A load asks the table for its position, reads everything after it from the source, and appends it.
 The position is not stored anywhere: it is the largest value of a column in the table's own rows,
-read from the statistics Iceberg keeps for every file. Rows and position cannot disagree, whatever
-moment a load dies at.
+read from the statistics Iceberg keeps for every file. Where no column can say it, a commit carries
+it as a note. Rows and position cannot disagree, whatever moment a load dies at.
 
-That holds only if nobody appends between the question and the answer. An Iceberg commit names the
+That holds only if nobody writes between the question and the answer. An Iceberg commit names the
 snapshot it is based on, and the catalog refuses it when the table has moved on. By default
 PyIceberg answers such a refusal by basing the same rows on the new snapshot and trying again,
 which would load them twice. The tables here are created with that turned off.
@@ -13,19 +13,23 @@ which would load them twice. The tables here are created with that turned off.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator
+from collections import Counter
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from types import MappingProxyType
 from typing import Self
 
 import pyarrow as pa
 from pyiceberg.catalog import Catalog
 from pyiceberg.conversions import from_bytes
 from pyiceberg.exceptions import CommitFailedException
-from pyiceberg.expressions import AlwaysTrue, BooleanExpression
+from pyiceberg.expressions import AlwaysTrue, BooleanExpression, GreaterThan
 from pyiceberg.manifest import DataFile
 from pyiceberg.partitioning import PartitionField, PartitionSpec
 from pyiceberg.schema import Schema
-from pyiceberg.table import Table
+from pyiceberg.table import Table, Transaction
 from pyiceberg.transforms import DayTransform, IdentityTransform
 from pyiceberg.types import (
     BooleanType,
@@ -41,20 +45,34 @@ from pyiceberg.types import (
 
 from marketplace_lakehouse.errors import ConcurrentLoadError, LakeError
 
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+
+# Filled in by append: when the commit was made that the row came with. The commit has it as a note
+# too, in microseconds.
+STAMP = "_loaded_at"
+STAMP_NOTE = "mlh.loaded-at"
+
+_NO_NOTE: Mapping[str, str] = MappingProxyType({})
 _RETRIES = "commit.retry.num-retries"
 _PROPERTIES = {
     "format-version": "2",
     "write.parquet.compression-codec": "zstd",
     _RETRIES: "0",
 }
+_TIME = pa.timestamp("us", tz="UTC")
 _TYPES: dict[pa.DataType, IcebergType] = {
     pa.int64(): LongType(),
     pa.int32(): IntegerType(),
     pa.string(): StringType(),
     pa.bool_(): BooleanType(),
     pa.date32(): DateType(),
-    pa.timestamp("us", tz="UTC"): TimestamptzType(),
+    _TIME: TimestamptzType(),
 }
+
+
+def moment(microseconds: int) -> datetime:
+    """A position in a column of times."""
+    return _EPOCH + timedelta(microseconds=microseconds)
 
 
 def _iceberg_type(type_: pa.DataType) -> IcebergType:
@@ -119,6 +137,12 @@ class LakeTable:
         table._match_schema()
         return table
 
+    @classmethod
+    def existing(cls, catalog: Catalog, name: str) -> Self:
+        """A table as it is, for reading."""
+        table = catalog.load_table(name)
+        return cls(table, table.schema().as_arrow())
+
     def _match_schema(self) -> None:
         """Adds columns the contract has gained. A column that changed type needs a person."""
         if self._table.properties.get(_RETRIES) != "0":
@@ -150,42 +174,103 @@ class LakeTable:
             positions[group] = max(largest, positions.get(group, largest))
         return positions
 
-    def _largest(self, column: str) -> Iterator[tuple[DataFile, int]]:
+    def _largest(
+        self, column: str, where: BooleanExpression | None = None
+    ) -> Iterator[tuple[DataFile, int]]:
         field = self._table.schema().find_field(column)
         if not isinstance(field.field_type, (LongType, TimestamptzType)):
             raise TypeError(f"{column} is {field.field_type}, not a number or a time")
-        for task in self._table.scan().plan_files():
+        for task in self._table.scan(row_filter=where or AlwaysTrue()).plan_files():
             bound = (task.file.upper_bounds or {}).get(field.field_id)
             if bound is None:
                 raise LakeError(f"{self.name}: no statistics for {column} in {task.file.file_path}")
             yield task.file, int(from_bytes(field.field_type, bound))
 
-    def append(self, parts: Iterable[pa.Table]) -> int:
-        """Appends all parts in one commit, or none of them. Returns the number of rows."""
+    def append(self, parts: Iterable[pa.Table], note: Mapping[str, str] = _NO_NOTE) -> int:
+        """Appends all parts in one commit, or none of them. Returns the number of rows.
+
+        If the table has a column for the stamp, all rows of the commit get the same moment, later
+        than that of any commit before it. So who remembers the last moment it has seen can ask
+        for what was added since.
+        """
         rows = 0
+        notes = dict(note)
+        stamp = self._next_stamp() if STAMP in self._schema.names else None
+        if stamp is not None:
+            notes[STAMP_NOTE] = str(stamp.cast(pa.int64()).as_py())
+        with self._commit() as transaction:
+            for part in parts:
+                if stamp is not None:
+                    part = part.append_column(STAMP, pa.repeat(stamp, part.num_rows))  # noqa: PLW2901
+                transaction.append(self._agreed(part), snapshot_properties=notes)
+                rows += part.num_rows
+        return rows
+
+    def rewrite(
+        self,
+        where: BooleanExpression,
+        instead: pa.Table,
+        added: Iterable[pa.Table],
+        note: Mapping[str, str] = _NO_NOTE,
+    ) -> None:
+        """In one commit: `instead` takes the place of the rows for which `where` holds, and the
+        rows in `added` come on top."""
+        with self._commit() as transaction:
+            transaction.overwrite(self._agreed(instead), where, snapshot_properties=dict(note))
+            for part in added:
+                transaction.append(self._agreed(part), snapshot_properties=dict(note))
+
+    def notes(self) -> Iterator[Mapping[str, str]]:
+        """What each commit has noted, the last one first."""
+        snapshot = self._table.current_snapshot()
+        while snapshot is not None:
+            yield {} if snapshot.summary is None else snapshot.summary.additional_properties
+            before = snapshot.parent_snapshot_id
+            snapshot = None if before is None else self._table.snapshot_by_id(before)
+
+    def _agreed(self, part: pa.Table) -> pa.Table:
+        return part.select(self._schema.names).cast(self._schema)
+
+    def _next_stamp(self) -> pa.Scalar:
+        now = pa.scalar(datetime.now(UTC), _TIME).cast(pa.int64()).as_py()
+        last = self.position(STAMP)
+        # The machine's clock can be set back. Then the commits are a microsecond apart.
+        return pa.scalar(now if last is None else max(now, last + 1), pa.int64()).cast(_TIME)
+
+    def stamps_after(self, stamp: int | None) -> dict[int, int]:
+        """The commits since that one, as the stamp of each and how many rows it brought."""
+        rows: Counter[int] = Counter()
+        where = None if stamp is None else GreaterThan(term=STAMP, value=moment(stamp))
+        for file, largest in self._largest(STAMP, where):
+            rows[largest] += file.record_count
+        return dict(sorted(rows.items()))
+
+    @contextmanager
+    def _commit(self) -> Iterator[Transaction]:
         try:
             with self._table.transaction() as transaction:
-                for part in parts:
-                    transaction.append(part.select(self._schema.names).cast(self._schema))
-                    rows += part.num_rows
+                yield transaction
         except CommitFailedException as error:
             raise ConcurrentLoadError(
                 f"{self.name}: another load committed first, nothing was written. "
                 "Run it again to continue from there"
             ) from error
-        return rows
 
     def read(self, *columns: str, where: BooleanExpression | None = None) -> pa.Table:
-        return self._table.scan(
-            row_filter=where or AlwaysTrue(), selected_fields=columns or ("*",)
+        schema = pa.schema([self._schema.field(name) for name in columns or self._schema.names])
+        rows = self._table.scan(
+            row_filter=where or AlwaysTrue(), selected_fields=tuple(schema.names)
         ).to_arrow()
+        # PyIceberg gives strings another type when no file has a row for the answer.
+        return rows.select(schema.names).cast(schema)
 
     def count(self, where: BooleanExpression) -> int:
         return self._table.scan(row_filter=where).count()
 
-    def contents(self) -> Contents:
-        """From the metadata, without opening a data file."""
-        files = [task.file for task in self._table.scan().plan_files()]
+    def contents(self, where: BooleanExpression | None = None) -> Contents:
+        """Of the files that would have to be opened to find these rows, or all of them. Known from
+        the metadata."""
+        files = [task.file for task in self._table.scan(where or AlwaysTrue()).plan_files()]
         return Contents(
             files=len(files),
             rows=sum(file.record_count for file in files),

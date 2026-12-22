@@ -26,17 +26,26 @@ def test_the_shop_opens_once(mlh: Run) -> None:
     )
 
 
-def test_a_day_is_played_loaded_and_checked(mlh: Run) -> None:
+def test_a_day_is_played_loaded_built_and_checked(mlh: Run) -> None:
+    mlh("load")
     assert mlh("advance", "--days", "2")[0] == 0
     code, output, _ = mlh("load")
     assert code == 0
     assert "offers            changes" in output
+    code, output, _ = mlh("check", "history")
+    assert code == 1
+    assert "BEHIND     " in output
+    code, output, _ = mlh("build")
+    assert code == 0
+    assert output.count(" new") == 13
 
     code, output, complaint = mlh("check")
 
     assert (code, complaint) == (0, "")
     assert output.count("equal\n") == 13
-    assert "33 of 33 numbers equal what really happened" in output
+    assert "versions of rows, none overlap\n" in output
+    # 20 numbers of the first day and of the second, known when the second was over.
+    assert "40 of 40 numbers are right, asked at each of 1 midnights" in output
     code, output, _ = mlh("status")
     assert code == 0
     assert f"mlh {__version__}" in output
@@ -74,9 +83,68 @@ def test_a_table_begins_again_with_what_its_source_still_has(mlh: Run) -> None:
     assert "bronze.price_lists_until_" in output
 
     assert mlh("load", "sellers")[0] == 0
+    assert mlh("build")[0] == 0
+    assert mlh("check", "source")[0] == 0
     assert mlh("check", "truth")[0] == 0
     with pytest.raises(SystemExit):
         mlh("set-aside", "offers")
+
+
+def test_a_history_made_anew_is_the_same(mlh: Run) -> None:
+    before = mlh("versions", "commission_rates", "1")
+
+    code, output, _ = mlh("build", "shop", "--anew", "offers", "commission_rates")
+
+    assert code == 0
+    new = {line.split()[0]: line.split()[1] for line in output.splitlines()}
+    assert {table for table, versions in new.items() if versions != "0"} == {
+        "offers",
+        "commission_rates",
+    }
+    assert mlh("versions", "commission_rates", "1") == before
+    assert mlh("check", "history")[0] == mlh("check", "truth")[0] == 0
+
+
+def test_the_numbers_of_a_day_as_they_were_known(mlh: Run) -> None:
+    code, output, _ = mlh("numbers", "2026-09-24")
+
+    assert code == 0
+    lines = output.splitlines()
+    assert lines[0] == "2026-09-24, as it was known on"
+    assert lines[1].split()[:3] == ["25", "Sep", "00:00"]
+    assert {line.split()[0] for line in lines[2:]} >= {"turnover_kept", "commission", "visitors"}
+
+    assert mlh("numbers", "2027-01-01")[:2] == (1, "There are no numbers of 2027-01-01 yet.\n")
+
+
+def test_the_shop_at_some_moment(mlh: Run) -> None:
+    noon, then = "2026-09-24 12:00", "2026-09-24 00:00"
+
+    code, known_now, _ = mlh("at", noon)
+    _, known_then, _ = mlh("at", noon, "--known-at", then)
+
+    assert code == 0
+    assert [line.split()[0] for line in known_now.splitlines()] == [
+        "offers",
+        "offers_on_sale",
+        "price_total",
+        "orders_to_ship",
+        "orders_on_their_way",
+        "parcels_to_collect",
+    ]
+    assert known_then != known_now
+    # The first offer was made before anybody was watching.
+    assert mlh("at", "2020-01-01")[1].split()[:2] == ["offers", "0"]
+
+
+def test_every_version_of_a_row(mlh: Run) -> None:
+    code, output, _ = mlh("versions", "categories", "1")
+    assert code == 0
+    assert output.splitlines()[0].endswith(", known since 2026-09-23 00:00:00")
+    assert "  name " in output
+
+    assert mlh("versions", "offers", "0")[:2] == (1, "There has never been 0 in offers.\n")
+    assert mlh("versions", "offers", "zero")[0] == 1
 
 
 def test_a_row_deleted_behind_a_watermark_is_found(mlh: Run, app: psycopg.Connection) -> None:
@@ -128,7 +196,8 @@ def test_the_demo_ends_well(mlh: Run) -> None:
     code, output, _ = mlh("demo", "--profile", "tiny", "--days", "2")
 
     assert code == 0
-    assert "33 of 33 numbers equal what really happened" in output
+    assert "60 of 60 numbers are right, asked at each of 2 midnights" in output
+    assert "2026-09-24, as it was known on\n" in output
 
 
 def test_a_day_that_fails_half_way_did_not_happen(

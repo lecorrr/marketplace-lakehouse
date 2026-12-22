@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import date, datetime
 from decimal import Decimal
 
@@ -35,6 +35,12 @@ class Truth:
     price_total: Decimal
     # Every state an offer has been in since the shop opened, purged offers included.
     offer_versions: int
+
+    def numbers(self) -> dict[str, object]:
+        """The day's own, without the count that is about all days so far."""
+        numbers = asdict(self)
+        del numbers["day"], numbers["offer_versions"]
+        return numbers
 
 
 @dataclass(frozen=True)

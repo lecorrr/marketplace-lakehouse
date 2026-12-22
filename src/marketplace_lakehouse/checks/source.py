@@ -1,6 +1,6 @@
-"""Every row and every column: the shop's table now against the lake's idea of it.
+"""Every row and every column: the shop's table now against what the history takes for the present.
 
-Meant for right after a load. While the shop is busy, whatever changed since that load differs.
+Meant for right after a load and a build. While the shop is busy, whatever changed since differs.
 """
 
 from __future__ import annotations
@@ -12,9 +12,8 @@ import duckdb
 import pyarrow as pa
 from pyiceberg.catalog import Catalog
 
-from marketplace_lakehouse.checks.state import read_latest
 from marketplace_lakehouse.contracts import TableContract
-from marketplace_lakehouse.lake.bronze import BRONZE
+from marketplace_lakehouse.history.tables import HISTORY, present_rows
 from marketplace_lakehouse.sources.postgres import ShopReader
 
 
@@ -37,13 +36,13 @@ def compare_with_shop(
     shop: ShopReader,
     catalog: Catalog,
     contracts: Iterable[TableContract],
-    namespace: str = BRONZE,
+    namespace: str = HISTORY,
 ) -> Iterator[Comparison]:
     with shop.snapshot() as snapshot:
         for contract in contracts:
             parts = list(snapshot.read(contract))
             in_shop = pa.concat_tables(parts) if parts else contract.arrow_schema.empty_table()
-            yield compare(contract, in_shop, read_latest(catalog, contract, namespace))
+            yield compare(contract, in_shop, present_rows(catalog, contract, namespace))
 
 
 def compare(contract: TableContract, at_source: pa.Table, in_lake: pa.Table) -> Comparison:

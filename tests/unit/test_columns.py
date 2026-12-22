@@ -6,9 +6,9 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
+from marketplace_lakehouse.clock import KYIV
 from marketplace_lakehouse.shop.columns import (
     DAY,
-    KYIV,
     NEVER,
     hryvnias,
     micros,

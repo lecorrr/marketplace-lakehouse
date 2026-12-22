@@ -45,6 +45,9 @@ def test_the_truth_agrees_with_a_second_bookkeeper(seed: int) -> None:
         assert {day: astuple(numbers) for day, numbers in lists.items()} == diary.listed()
         assert market.storefront.broken == diary.broken
         assert market.price_lists.rejected == diary.unusable
+        known = market.numbers_so_far()
+        for by_day in (visits, parcels, lists):
+            assert by_day.keys() <= known.keys()
 
 
 def test_the_shop_is_the_same_without_the_world_around_it() -> None:

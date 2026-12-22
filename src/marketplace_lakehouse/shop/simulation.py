@@ -2,16 +2,17 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from datetime import date, datetime
 
 import adbc_driver_postgresql.dbapi as adbc
 import pyarrow as pa
 from adbc_driver_manager.dbapi import Connection, Cursor
 
+from marketplace_lakehouse.clock import Clock
 from marketplace_lakehouse.config import Settings
 from marketplace_lakehouse.errors import SourceError
-from marketplace_lakehouse.shop.columns import micros, start_of_day
+from marketplace_lakehouse.shop.columns import start_of_day
 from marketplace_lakehouse.shop.day import Change, Day, Outside, Truth
 from marketplace_lakehouse.shop.market import Market
 from marketplace_lakehouse.shop.outside import send_clicks, send_price_lists
@@ -19,11 +20,7 @@ from marketplace_lakehouse.shop.profiles import PROFILES, Profile
 from marketplace_lakehouse.sources.inbox import Inbox
 
 # Goes up whenever the same inputs begin to give another shop, clicks and files included.
-SIMULATOR = 2
-
-# What a day adds up to, and what there is at its end.
-_OF_THE_DAY = ("orders_placed", "orders_cancelled", "items_sold", "turnover", "refunds")
-_AT_ITS_END = ("offers", "offers_on_sale", "price_total")
+SIMULATOR = 3
 
 
 @dataclass(frozen=True)
@@ -60,6 +57,7 @@ class Simulation:
                 "VALUES ($1, $2, $3, 0, $4)",
                 parameters=(profile.name, seed, start, SIMULATOR),
             )
+            _move_clock(cursor, start_of_day(start))
             connection.commit()
             cursor.execute("ANALYZE")
             connection.commit()
@@ -96,6 +94,7 @@ class Simulation:
             )
             if cursor.fetchone() is None:
                 raise SourceError(f"another process has already played day {market.day_number}")
+            _move_clock(cursor, day.ends_at)
             connection.commit()
         return day
 
@@ -111,29 +110,26 @@ class Simulation:
         """What the shop did on every day played so far."""
         return self.replay().truths
 
-    def what_happened(self) -> dict[date, dict[str, object]]:
-        """Every day played so far with its numbers. How many offers there are is only known for
-        the last one: that is what the lake is compared with."""
-        market = self.replay()
-        numbers = {
-            truth.day: {name: getattr(truth, name) for name in _OF_THE_DAY}
-            for truth in market.truths
-        }
-        for last in market.truths[-1:]:
-            numbers[last.day] |= {name: getattr(last, name) for name in _AT_ITS_END}
-        for by_day in (
-            market.storefront.by_day(),
-            market.carrier.by_day(micros(self.now())),
-            market.price_lists.by_day(),
-        ):
-            for day, of_the_day in by_day.items():
-                numbers.setdefault(day, {}).update(asdict(of_the_day))
-        return numbers
+    def what_was_known(self) -> dict[datetime, dict[date, dict[str, object]]]:
+        """For the midnight after every day played what a perfect report would have said then: the
+        numbers of each day so far."""
+        progress = self.progress()
+        market = Market(progress.profile, progress.seed, progress.start, self._with_outside)
+        known = {}
+        for _ in range(progress.days):
+            day = market.next_day()
+            known[day.ends_at] = market.numbers_so_far()
+        return known
+
+    def clock(self) -> Clock:
+        """The shop's. It shows the midnight that ends the last day played."""
+        self.progress()
+        with self._connect() as connection, connection.cursor() as cursor:
+            cursor.execute("SELECT since, shop_time FROM simulation.clock ORDER BY since")
+            return Clock(cursor.fetchall())
 
     def now(self) -> datetime:
-        """The shop's clock: the midnight that ends the last day played."""
-        progress = self.progress()
-        return start_of_day(date.fromordinal(progress.start.toordinal() + progress.days))
+        return self.clock().now()
 
     def _replayed(self, progress: Progress) -> Market:
         market = self._market
@@ -186,6 +182,14 @@ def _update_carrier(cursor: Cursor, outside: Outside) -> None:
     if outside.new_parcels.num_rows:
         cursor.adbc_ingest("parcels", outside.new_parcels, "append", db_schema_name="carrier")
     _update(cursor, Change("carrier.parcels", outside.changed_parcels))
+
+
+def _move_clock(cursor: Cursor, shop_time: datetime) -> None:
+    """The last thing a transaction does: whatever its commit is dated with comes after this."""
+    cursor.execute(
+        "INSERT INTO simulation.clock (since, shop_time) VALUES (clock_timestamp(), $1)",
+        parameters=(shop_time,),
+    )
 
 
 def _delete(cursor: Cursor, table: str, ids: pa.Table) -> None:

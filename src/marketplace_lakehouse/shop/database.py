@@ -111,6 +111,7 @@ def _grant(connection: psycopg.Connection, contracts: list[TableContract]) -> No
         "GRANT USAGE, UPDATE ON ALL SEQUENCES IN SCHEMA public TO shop_app;"
         "GRANT USAGE ON SCHEMA simulation TO shop_app;"
         "GRANT SELECT, INSERT, UPDATE ON simulation.progress TO shop_app;"
+        "GRANT SELECT, INSERT ON simulation.clock TO shop_app;"
         "GRANT USAGE ON SCHEMA carrier TO shop_app, carrier_api;"
         "GRANT SELECT, INSERT, UPDATE ON carrier.parcels TO shop_app;"
         "GRANT SELECT ON carrier.parcels TO carrier_api;"

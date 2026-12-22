@@ -55,6 +55,8 @@ def test_types_are_exact() -> None:
         ("note =", "price =", "both shared and not shared: price"),
         ('table = "offers"', 'table = "orders"', "describes orders"),
         ("[columns]", "[columns", "contract offers.toml"),
+        ("[columns]", 'one_file_per = ["id"]\n[columns]', "one_file_per is for files"),
+        ("[columns]", 'one_file_per = ["seller"]\n[columns]', "one_file_per is 'seller'"),
     ],
 )
 def test_a_wrong_contract_is_refused(find: str, replace: str, message: str) -> None:
@@ -65,6 +67,16 @@ def test_a_wrong_contract_is_refused(find: str, replace: str, message: str) -> N
 def test_a_load_suits_its_source() -> None:
     with pytest.raises(ContractError, match="load is 'changes', which there is not for the car"):
         parse_contract(GOOD, "offers.toml", "carrier")
+
+
+def test_files_need_to_say_which_of_them_counts() -> None:
+    files = GOOD.replace('load = "changes"', 'load = "files"')
+
+    with pytest.raises(ContractError, match="one_file_per is for files, and they need it"):
+        parse_contract(files, "offers.toml", "sellers")
+    assert parse_contract(
+        files.replace("[columns]", 'one_file_per = ["id"]\n[columns]'), "offers.toml", "sellers"
+    ).one_file_per == ["id"]
 
 
 def test_the_shop_cannot_send_wrong_rows() -> None:

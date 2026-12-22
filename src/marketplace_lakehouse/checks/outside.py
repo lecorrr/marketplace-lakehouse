@@ -10,9 +10,9 @@ import pyarrow.compute as pc
 from pyiceberg.catalog import Catalog
 
 from marketplace_lakehouse.checks.source import Comparison, compare
-from marketplace_lakehouse.checks.state import read_latest
 from marketplace_lakehouse.contracts import TableContract
 from marketplace_lakehouse.contracts.bronze import REJECTED
+from marketplace_lakehouse.history.tables import present_rows
 from marketplace_lakehouse.lake.bronze import loaded_files, loaded_to, open_bronze
 from marketplace_lakehouse.sources.carrier_api import CarrierApi
 from marketplace_lakehouse.sources.inbox import Inbox
@@ -42,12 +42,12 @@ def compare_events(
 
 
 def compare_parcels(api: CarrierApi, catalog: Catalog, contract: TableContract) -> Comparison:
-    """Every parcel the API has, asked for again, against the newest version in the lake."""
+    """Every parcel the API has, asked for again, against what the history takes for the present."""
     last = loaded_to(open_bronze(catalog, contract))
     parcels = [] if last is None else list(api.parcels(None, last))
     rows = from_records(parcels, contract)
     usable = rows.filter(pc.is_null(rows[REJECTED.name])).drop_columns(REJECTED.name)
-    return compare(contract, usable, read_latest(catalog, contract))
+    return compare(contract, usable, present_rows(catalog, contract))
 
 
 def compare_files(inbox: Inbox, catalog: Catalog, contract: TableContract) -> Comparison:

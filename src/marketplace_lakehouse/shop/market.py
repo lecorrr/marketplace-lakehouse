@@ -7,8 +7,9 @@ lake reports can be checked against it.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field, fields
+from dataclasses import asdict, dataclass, field, fields
 from datetime import date, timedelta
+from decimal import Decimal
 
 import numpy as np
 import pyarrow as pa
@@ -30,6 +31,7 @@ from marketplace_lakehouse.shop.columns import (
     start_of_day,
 )
 from marketplace_lakehouse.shop.day import Change, Day, Outside, Truth
+from marketplace_lakehouse.shop.ledger import Rate, earnings
 from marketplace_lakehouse.shop.parcels import COMPANY, Carrier
 from marketplace_lakehouse.shop.price_lists import PriceLists
 from marketplace_lakehouse.shop.profiles import Profile
@@ -84,12 +86,15 @@ class Market:
         self._seller_share = weights / weights.sum()
         self._suspended = np.flatnonzero(rng.random(size.sellers) < 0.03) + 1
         self._offers = self._new_offers(rng, size.offers, taken=none())
-        self._orders = Orders(none(), np.empty(0, np.bool_), *(none() for _ in range(4)))
+        self._orders = Orders(none(), np.empty(0, np.bool_), *(none() for _ in range(5)))
         self._items = Items(*(none() for _ in fields(Items)))
         self._parcels = Parcels(none(), none())
         self._customers = size.customers
         self._returns = 0
-        self._commission_rates = len(names.CATEGORIES)
+        self._rates = [
+            Rate(n, _hundredths(percent), self.start - timedelta(days=200))
+            for n, percent in enumerate(names.COMMISSION_PERCENTS, start=1)
+        ]
         self._offer_versions = size.offers
         self.storefront = Storefront(size.customers, size.orders_per_day)
         self.carrier = Carrier()
@@ -106,7 +111,6 @@ class Market:
             raise ValueError(f"the shop is already on day {self.day_number}")
         rng = self._rng(0, 2)
         size = self.profile
-        rates_since = self.start - timedelta(days=200)
         entered_at = self._opened_at - 200 * DAY
         joined = np.sort(self._opened_at - rng.integers(30, 200, size=size.sellers) * DAY)
         carded = np.sort(self._opened_at - rng.integers(30 * DAY, 200 * DAY, size=size.products))
@@ -114,8 +118,8 @@ class Market:
             "sellers": rows.sellers(rng, joined, self._suspended),
             "categories": rows.categories(np.full(len(names.CATEGORIES), entered_at)),
             "commission_rates": pa.concat_tables(
-                rows.commission_rate(n, n, percent, rates_since, entered_at)
-                for n, percent in enumerate(names.COMMISSION_PERCENTS, start=1)
+                rows.commission_rate(n, rate, entered_at)
+                for n, rate in enumerate(self._rates, start=1)
             ),
             "products": rows.products(rng, self._categories, carded),
             "customers": rows.customers(rng, 1, self._in_the_month_before(rng, size.customers)),
@@ -377,6 +381,7 @@ class Market:
             id=np.arange(len(bought)) + len(self._items.id) + 1,
             order=orders.id[basket],
             seller=self._offers.seller[bought],
+            category=self._categories[self._offers.product[bought] - 1] + 1,
             quantity=sales.quantity[bought],
             unit_price=unit_price[bought],
             shipped_at=orders.shipped_at[basket],
@@ -420,6 +425,7 @@ class Market:
         return Orders(
             id=np.arange(count) + len(self._orders.id) + 1,
             prepaid=prepaid,
+            placed_at=placed,
             confirmed_at=np.where(early, NEVER, confirmed),
             shipped_at=np.where(gives_up, NEVER, shipped),
             delivered_at=np.where(gives_up, NEVER, delivered),
@@ -525,14 +531,31 @@ class Market:
         rate has been in force since two days ago, and commission counted since then was wrong.
         """
         planned = {
-            3: (2, "5.50", day + timedelta(days=2)),
-            6: (5, "9.00", day - timedelta(days=2)),
+            3: Rate(2, _hundredths("5.50"), day + timedelta(days=2)),
+            6: Rate(5, _hundredths("9.00"), day - timedelta(days=2)),
         }
         if self.day_number not in planned:
             return {}
-        category, percent, valid_from = planned[self.day_number]
-        self._commission_rates += 1
-        rate = rows.commission_rate(
-            self._commission_rates, category, percent, valid_from, start + 11 * HOUR
-        )
+        self._rates.append(planned[self.day_number])
+        rate = rows.commission_rate(len(self._rates), self._rates[-1], start + 11 * HOUR)
         return {"commission_rates": rate}
+
+    # -- what can be known about it -----------------------------------------------------
+
+    def numbers_so_far(self) -> dict[date, dict[str, object]]:
+        """What every day up to now adds up to, as far as it can be known this evening."""
+        moment = micros(start_of_day(self.start + timedelta(days=self.day_number)))
+        numbers = {truth.day: truth.numbers() for truth in self.truths}
+        for by_day in (
+            earnings(self._orders, self._items, self._rates, moment),
+            self.storefront.by_day(),
+            self.carrier.by_day(moment),
+            self.price_lists.by_day(),
+        ):
+            for day, of_the_day in by_day.items():
+                numbers.setdefault(day, {}).update(asdict(of_the_day))
+        return numbers
+
+
+def _hundredths(percent: str) -> int:
+    return int(Decimal(percent).scaleb(2))

@@ -12,6 +12,7 @@ import time
 from collections.abc import Iterable, Iterator
 from concurrent.futures import Future
 from contextlib import contextmanager
+from typing import Any
 
 from confluent_kafka import Consumer, KafkaError, KafkaException, TopicPartition
 from confluent_kafka import Message as KafkaMessage
@@ -30,6 +31,13 @@ _POLL_MESSAGES = 10_000
 _THERE_ALREADY = {KafkaError.TOPIC_ALREADY_EXISTS}
 _GONE_ALREADY = {KafkaError.UNKNOWN_TOPIC_OR_PART}
 _NO_LEADER_YET = {KafkaError.LEADER_NOT_AVAILABLE, KafkaError.NOT_LEADER_FOR_PARTITION}
+_ONLY_ERRORS = 3  # as syslog counts them
+
+
+def client(settings: Settings) -> dict[str, Any]:
+    """What each connection to Kafka begins with. The library would also print whatever it tries
+    again, such as while Kafka is starting. Here every call checks what came of it."""
+    return {"bootstrap.servers": settings.kafka_bootstrap, "log_level": _ONLY_ERRORS}
 
 
 class Topics:
@@ -40,8 +48,8 @@ class Topics:
     @contextmanager
     def connect(cls, settings: Settings) -> Iterator[Topics]:
         consumer = Consumer(
-            {
-                "bootstrap.servers": settings.kafka_bootstrap,
+            client(settings)
+            | {
                 "group.id": f"{settings.shop_database}-lake",
                 "enable.auto.commit": False,
                 # An offset Kafka no longer has is an error, not a reason to start elsewhere.
@@ -113,7 +121,7 @@ class Topics:
 
 def create_clicks_topic(settings: Settings) -> None:
     """Safe to repeat."""
-    admin = AdminClient({"bootstrap.servers": settings.kafka_bootstrap})
+    admin = AdminClient(client(settings))
     topic = NewTopic(
         settings.clicks_topic,
         num_partitions=CLICK_PARTITIONS,
@@ -125,7 +133,7 @@ def create_clicks_topic(settings: Settings) -> None:
 
 def delete_topics(settings: Settings, topics: Iterable[str] | None = None) -> None:
     """Deletes these topics, or all of the shop's, and waits until they are gone."""
-    admin = AdminClient({"bootstrap.servers": settings.kafka_bootstrap})
+    admin = AdminClient(client(settings))
     shop = settings.shop_database
     whole_shop = (f"{shop}.", f"__debezium-heartbeat.{shop}")
     wanted = set(topics or ())

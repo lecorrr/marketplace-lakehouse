@@ -6,21 +6,20 @@ import argparse
 import logging
 import sys
 import time
-from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, datetime, timedelta
 
-from marketplace_lakehouse import __version__
-from marketplace_lakehouse.compare import LoadOutcome, compare_loads
+from marketplace_lakehouse import __version__, report
+from marketplace_lakehouse.clock import KYIV
+from marketplace_lakehouse.compare import compare_loads
 from marketplace_lakehouse.config import load_settings
 from marketplace_lakehouse.contracts import SOURCES, load_contracts
 from marketplace_lakehouse.errors import LakehouseError
 from marketplace_lakehouse.lab import FAILURES, Failed, Lab
 from marketplace_lakehouse.lake.bronze import POSITION, open_bronze
-from marketplace_lakehouse.shop.day import Truth
+from marketplace_lakehouse.loads.result import Loaded
 from marketplace_lakehouse.shop.profiles import PROFILES
-from marketplace_lakehouse.sources.capture import Slot
 
 _START = date(2026, 9, 23)
 _SEED = 7
@@ -62,15 +61,35 @@ def _parser() -> argparse.ArgumentParser:
     for name in ("open", "demo", "compare"):
         parsers[name].add_argument("--profile", choices=PROFILES, default="small")
         parsers[name].add_argument("--seed", type=int, default=_SEED)
-        parsers[name].add_argument("--start", type=date.fromisoformat, default=_START)
+        parsers[name].add_argument("--start", type=_day, default=_START)
     for name, days in (("advance", 1), ("demo", 7), ("compare", 7)):
         parsers[name].add_argument("--days", type=_positive, default=days)
-    parsers["load"].add_argument("source", choices=SOURCES, nargs="?", help="all when left out")
-    parsers["load"].add_argument(
-        "--live", action="store_true", help="go by the real clock, not the simulated shop's"
-    )
+    for name in ("load", "build"):
+        parsers[name].add_argument("source", choices=SOURCES, nargs="?", help="all when left out")
+    for name in ("load", "build", "numbers"):
+        parsers[name].add_argument(
+            "--live", action="store_true", help="go by the real clock, not the simulated shop's"
+        )
     parsers["check"].add_argument("what", choices=_CHECKS, nargs="?", help="all when left out")
     contracts = load_contracts().values()
+    parsers["build"].add_argument(
+        "--anew",
+        nargs="+",
+        default=[],
+        metavar="TABLE",
+        choices=[contract.table for contract in contracts],
+        help="drop the history of these tables and make it again from everything loaded",
+    )
+    parsers["numbers"].add_argument("day", type=_day, help="such as 2026-09-25")
+    parsers["at"].add_argument("moment", type=_moment, help="such as '2026-09-25 14:05' in Kyiv")
+    parsers["at"].add_argument(
+        "--known-at", type=_moment, metavar="MOMENT", help="as far as was known then"
+    )
+    parsers["versions"].add_argument(
+        "table",
+        choices=[c.table for c in contracts if c.load in ("full", "incremental", "changes")],
+    )
+    parsers["versions"].add_argument("key")
     parsers["recapture"].add_argument(
         "--anew",
         nargs="+",
@@ -88,6 +107,21 @@ def _parser() -> argparse.ArgumentParser:
     parsers["rejected"].add_argument("--limit", type=_positive, default=20)
     parsers["reset"].add_argument("--yes", action="store_true", required=True)
     return parser
+
+
+def _moment(text: str) -> datetime:
+    try:
+        moment = datetime.fromisoformat(text)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(f"{text!r} is not like '2026-09-25 14:05'") from error
+    return moment if moment.tzinfo else moment.replace(tzinfo=KYIV)
+
+
+def _day(text: str) -> date:
+    try:
+        return date.fromisoformat(text)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(f"{text!r} is not like 2026-09-25") from error
 
 
 def _positive(text: str) -> int:
@@ -118,37 +152,36 @@ def _open(options: argparse.Namespace) -> bool:
 def _advance(options: argparse.Namespace) -> bool:
     lab = _lab(options)
     for _ in range(options.days):
-        _print_day(lab.simulation.advance().truth)
+        report.print_day(lab.simulation.advance().truth)
     return True
 
 
-def _print_day(truth: Truth) -> None:
-    print(
-        f"{truth.day}  {truth.orders_placed:>6,} orders  {truth.turnover:>16,} UAH  "
-        f"{truth.offers:>8,} offers"
-    )
-
-
 def _load(options: argparse.Namespace) -> bool:
-    well = True
     sources = [options.source] if options.source else SOURCES
-    for loaded in _lab(options).load(sources, live=options.live):
-        if isinstance(loaded, Failed):
-            _print_failure(loaded)
+    return _each(_lab(options).load(sources, live=options.live), report.print_loaded)
+
+
+def _build(options: argparse.Namespace) -> bool:
+    lab = _lab(options)
+    lab.forget_history(options.anew)
+    sources = [options.source] if options.source else SOURCES
+    return _each(lab.build(sources, live=options.live), report.print_built)
+
+
+def _each[T](results: Iterable[T | Failed], tell: Callable[[T], None]) -> bool:
+    """Tells of each result as soon as it is there. False if any source has failed."""
+    well = True
+    for result in results:
+        if isinstance(result, Failed):
+            print(f"mlh: {result.source}: {_explained(result.error)}", file=sys.stderr)
             well = False
         else:
-            rejected = f"{loaded.rejected:>8,} rejected" if loaded.rejected else ""
-            print(f"  {loaded.table:<18}{loaded.mode:<14}{loaded.rows:>10,} rows{rejected}")
+            tell(result)
     return well
 
 
-def _print_failure(failed: Failed) -> None:
-    print(f"mlh: {failed.source}: {_explained(failed.error)}", file=sys.stderr)
-
-
 def _check(options: argparse.Namespace) -> bool:
-    lab = _lab(options)
-    return _run_checks(lab, [options.what] if options.what else [*_CHECKS])
+    return _run_checks(_lab(options), [options.what] if options.what else [*_CHECKS])
 
 
 def _run_checks(lab: Lab, names: list[str]) -> bool:
@@ -161,175 +194,76 @@ def _run_checks(lab: Lab, names: list[str]) -> bool:
 
 
 def _check_contracts(lab: Lab) -> bool:
-    report = lab.check_contracts()
-    for problem in report.broken:
-        print(f"  BROKEN     {problem}")
-    for column in report.undecided:
-        print(f"  UNDECIDED  {column}: share it or list it under not_shared")
-    if report.broken or report.undecided:
-        return False
-    print(f"  {len(lab.contracts_of('shop'))} contracts match the shop's tables")
-    return True
+    found = lab.check_contracts()
+    report.print_contracts(found, len(lab.contracts_of("shop")))
+    return not (found.broken or found.undecided)
 
 
 def _check_source(lab: Lab) -> bool:
     equal = True
     for table in lab.compare_with_sources():
-        verdict = "equal" if table.equal else "DIFFERENT"
-        print(
-            f"  {table.table:<18}{table.at_source:>10,} {table.unit} at the source "
-            f"{table.in_lake:>10,} in the lake  {verdict}"
-        )
-        if not table.equal:
-            print(
-                f"{'':<20}{table.missing:,} missing, {table.left_over:,} left over, "
-                f"{table.different:,} with other values"
-            )
+        report.print_comparison(table)
         equal = equal and table.equal
     return equal
 
 
-_REASONS_SHOWN = 5
+def _check_history(lab: Lab) -> bool:
+    behind, found = lab.behind(), lab.check_history()
+    report.print_history(found, behind)
+    return found.consistent and not behind
 
 
 def _check_rejected(lab: Lab) -> bool:
     acceptable = True
     for share in lab.rejected_shares():
-        print(
-            f"  {share.table:<18}{share.rejected:>10,} of {share.rows:,} rows, "
-            f"{share.share:.2%} where {share.allowed:.0%} is allowed"
-            f"{'' if share.acceptable else '  TOO MANY'}"
-        )
-        for reason, count in share.reasons[:_REASONS_SHOWN]:
-            print(f"{'':<20}{count:>10,} {reason}")
+        report.print_rejected(share)
         acceptable = acceptable and share.acceptable
     return acceptable
+
+
+def _check_truth(lab: Lab) -> bool:
+    checks = lab.compare_with_truth()
+    report.print_truth(checks)
+    return all(check.equal for check in checks)
+
+
+_CHECKS: dict[str, Callable[[Lab], bool]] = {
+    "contracts": _check_contracts,
+    "source": _check_source,
+    "history": _check_history,
+    "rejected": _check_rejected,
+    "truth": _check_truth,
+}
+
+
+def _numbers(options: argparse.Namespace) -> bool:
+    numbers = _lab(options).numbers(options.day, live=options.live)
+    known = {at: by_day[options.day] for at, by_day in numbers.items() if options.day in by_day}
+    if not known:
+        print(f"There are no numbers of {options.day} yet.")
+        return False
+    report.print_as_known(options.day, known)
+    return True
+
+
+def _at(options: argparse.Namespace) -> bool:
+    report.print_numbers(_lab(options).shop_at(options.moment, options.known_at))
+    return True
+
+
+def _versions(options: argparse.Namespace) -> bool:
+    versions = _lab(options).versions(options.table, options.key)
+    if not versions:
+        print(f"There has never been {options.key} in {options.table}.")
+        return False
+    report.print_versions(versions)
+    return True
 
 
 def _rejected(options: argparse.Namespace) -> bool:
     for place, reason in _lab(options).rejected_rows(options.table, options.limit):
         print(f"{place}: {reason}")
     return True
-
-
-def _check_truth(lab: Lab) -> bool:
-    checks = lab.compare_with_truth()
-    wrong = [check for check in checks if not check.equal]
-    for check in wrong:
-        print(f"  {check.day} {check.name}: {check.happened} happened, {check.in_lake} in the lake")
-    print(f"  {len(checks) - len(wrong)} of {len(checks)} numbers equal what really happened")
-    return not wrong
-
-
-_CHECKS: dict[str, Callable[[Lab], bool]] = {
-    "contracts": _check_contracts,
-    "source": _check_source,
-    "rejected": _check_rejected,
-    "truth": _check_truth,
-}
-
-
-def _status(options: argparse.Namespace) -> bool:
-    lab = _lab(options)
-    progress = lab.simulation.progress()
-    print(f"mlh {__version__}")
-    print(f"Shop: {progress.profile.name}, {progress.days} days since {progress.start}")
-    print(f"Capture: {lab.capture.state()}, {_kept_log(lab.capture.slot())}")
-    print("Lake:")
-    for contract in lab.contracts.values():
-        table = open_bronze(lab.catalog, contract)
-        contents = table.contents()
-        column = POSITION[contract.load]
-        print(
-            f"  {contract.table:<18}{contract.load:<13}{contents.files:>4} files "
-            f"{contents.rows:>10,} rows {_size(contents.bytes)}"
-            f"   {_position(column, table.position(column))}"
-        )
-    return True
-
-
-def _kept_log(slot: Slot | None) -> str:
-    if slot is None:
-        return "no replication slot"
-    if slot.lost:
-        return "but the shop has lost its place: use `mlh recapture`"
-    return f"the shop keeps {_size(slot.kept_bytes).strip()} of its log for it"
-
-
-def _position(column: str, position: int | None) -> str:
-    if position is None:
-        return "nothing loaded"
-    if column == "_offset":
-        return f"up to offset {position:,}"
-    moment = datetime(1970, 1, 1, tzinfo=UTC) + timedelta(microseconds=position)
-    return f"up to {moment:%Y-%m-%d %H:%M} UTC"
-
-
-def _size(count: int) -> str:
-    return f"{count / 1_000_000:>9,.2f} MB"
-
-
-def _demo(options: argparse.Namespace) -> bool:
-    lab = _lab(options)
-    lab.start_over()
-    lab.simulation.open(PROFILES[options.profile], options.seed, options.start)
-    lab.start_capture()
-    for _ in range(options.days):
-        _print_day(lab.simulation.advance().truth)
-        started = time.monotonic()
-        rows: Counter[str] = Counter()
-        for loaded in lab.load():
-            if isinstance(loaded, Failed):
-                _print_failure(loaded)
-                return False
-            rows[loaded.table if loaded.table in _BY_NAME else loaded.mode] += loaded.rows
-        print(f"{'':<12}{_counted(rows)} loaded in {time.monotonic() - started:.1f} s")
-    return _run_checks(lab, [*_CHECKS])
-
-
-# In the demo's lines these have a number of their own. The other tables are added up.
-_BY_NAME = {"clicks": "clicks", "parcels": "parcels", "price_lists": "price-list lines"}
-
-
-def _counted(rows: Counter[str]) -> str:
-    read = f"{rows['full'] + rows['incremental']:,} rows, {rows['changes']:,} changes"
-    others = [f"{rows[table]:,} {name}" for table, name in _BY_NAME.items()]
-    return f"{read}, {', '.join(others[:-1])} and {others[-1]}"
-
-
-def _compare(options: argparse.Namespace) -> bool:
-    truth, outcomes = compare_loads(
-        load_settings(),
-        PROFILES[options.profile],
-        options.seed,
-        options.start,
-        options.days,
-        report=_print_day,
-    )
-    print(
-        f"\nOffers after {options.days} days: {truth.offers:,} in the shop, "
-        f"{truth.offer_versions:,} versions of them since it opened\n"
-    )
-    _print_row("", [outcome.load for outcome in outcomes])
-    for title, cells in _outcome_rows(truth, outcomes).items():
-        _print_row(title, cells)
-    return True
-
-
-def _outcome_rows(truth: Truth, outcomes: list[LoadOutcome]) -> dict[str, list[str]]:
-    compared = [outcome.comparison for outcome in outcomes]
-    return {
-        "Offers in the lake": [f"{c.in_lake:,}" for c in compared],
-        "  deleted in the shop, still here": [f"{c.left_over:,}" for c in compared],
-        "  missing or with other values": [f"{c.missing + c.different:,}" for c in compared],
-        "Versions kept": [f"{o.versions / truth.offer_versions:.1%}" for o in outcomes],
-        "Rows loaded": [f"{o.rows:,}" for o in outcomes],
-        "Size in the lake": [_size(o.bytes).strip() for o in outcomes],
-    }
-
-
-def _print_row(title: str, cells: Iterable[str]) -> None:
-    print(f"{title:<34}" + "".join(f"{cell:>15}" for cell in cells))
 
 
 def _recapture(options: argparse.Namespace) -> bool:
@@ -345,6 +279,59 @@ def _set_aside(options: argparse.Namespace) -> bool:
     return True
 
 
+def _status(options: argparse.Namespace) -> bool:
+    lab = _lab(options)
+    progress = lab.simulation.progress()
+    print(f"mlh {__version__}")
+    print(f"Shop: {progress.profile.name}, {progress.days} days since {progress.start}")
+    report.print_capture(lab.capture.state(), lab.capture.slot())
+    print("Lake:")
+    for contract in lab.contracts.values():
+        table = open_bronze(lab.catalog, contract)
+        column = POSITION[contract.load]
+        report.print_contents(contract, table.contents(), column, table.position(column))
+    report.print_behind(lab.behind())
+    return True
+
+
+def _demo(options: argparse.Namespace) -> bool:
+    lab = _lab(options)
+    lab.start_over()
+    lab.simulation.open(PROFILES[options.profile], options.seed, options.start)
+    lab.start_capture()
+    for _ in range(options.days):
+        report.print_day(lab.simulation.advance().truth)
+        started = time.monotonic()
+        loads: list[Loaded] = []
+        if not _each(lab.load(), loads.append):
+            return False
+        report.print_totals(loads, time.monotonic() - started)
+        started = time.monotonic()
+        if not _each(lab.build(), lambda _: None):
+            return False
+        print(f"{'':<12}history built in {time.monotonic() - started:.1f} s")
+    well = _run_checks(lab, [*_CHECKS])
+    print()
+    # Long enough ago that something about it has become known since.
+    day = options.start + timedelta(days=options.days // 2)
+    known = {at: by_day[day] for at, by_day in lab.numbers(day).items() if day in by_day}
+    report.print_as_known(day, known, only_changed=True)
+    return well
+
+
+def _compare(options: argparse.Namespace) -> bool:
+    truth, outcomes = compare_loads(
+        load_settings(),
+        PROFILES[options.profile],
+        options.seed,
+        options.start,
+        options.days,
+        report=report.print_day,
+    )
+    report.print_outcomes(truth, options.days, outcomes)
+    return True
+
+
 def _reset(options: argparse.Namespace) -> bool:
     _lab(options).start_over()
     print("The shop, its topics, the sellers' files and the lake's tables are gone.")
@@ -356,7 +343,11 @@ COMMANDS = {
     "open": Command(_open, "Fill the shop and start capturing its changes"),
     "advance": Command(_advance, "Play the next days in the shop"),
     "load": Command(_load, "Bring the lake up to date with its sources"),
+    "build": Command(_build, "Bring the history up to date with what was loaded"),
     "check": Command(_check, "Compare the lake with the contracts, the sources and the truth"),
+    "numbers": Command(_numbers, "Show the numbers of a day, as known on every morning since"),
+    "at": Command(_at, "Show what there was in the shop at any moment"),
+    "versions": Command(_versions, "Show every version of a row"),
     "rejected": Command(_rejected, "Show rows that do not fit their contract, newest first"),
     "recapture": Command(_recapture, "Copy the captured tables again (see docs/runbook.md)"),
     "set-aside": Command(_set_aside, "Rename a table, so that the next load begins it again"),

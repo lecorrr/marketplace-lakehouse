@@ -6,10 +6,12 @@ both arrive at the same numbers, neither is counting its own mistakes.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
-from decimal import Decimal
+from collections import defaultdict
+from datetime import UTC, date, datetime
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
+from marketplace_lakehouse.clock import KYIV
 from marketplace_lakehouse.shop.columns import start_of_day
 from marketplace_lakehouse.shop.day import Day
 from marketplace_lakehouse.shop.market import Market
@@ -52,6 +54,28 @@ class Book:
         """The rows whose `moment` falls on the day, by the clock in Kyiv."""
         start, end = start_of_day(day.day).astimezone(UTC), day.ends_at.astimezone(UTC)
         return [row for row in self.rows(table) if _between(row[moment], start, end)]
+
+    def earned(self) -> dict[date, tuple[Decimal, Decimal]]:
+        """By the day of the order, as far as it is known by now: the turnover without the orders
+        that were cancelled, and the marketplace's share of it."""
+        kept: dict[date, Decimal] = defaultdict(Decimal)
+        share: dict[date, Decimal] = defaultdict(Decimal)
+        for item in self.rows("order_items"):
+            order = self.tables["orders"][item["order_id"]]
+            day = order["placed_at"].astimezone(KYIV).date()
+            amount = item["quantity"] * item["unit_price"] * (order["cancelled_at"] is None)
+            kept[day] += amount
+            share[day] += amount * self._percent(item["product_id"], day) / 100
+        kopeck = Decimal("0.01")
+        return {day: (kept[day], share[day].quantize(kopeck, ROUND_HALF_UP)) for day in kept}
+
+    def _percent(self, product: int, day: date) -> Decimal:
+        """The last rate that has taken effect by that day, whenever it was entered."""
+        category = self.tables["products"][product]["category_id"]
+        rates = [rate for rate in self.rows("commission_rates") if rate["category_id"] == category]
+        in_force = [rate for rate in rates if rate["valid_from"] <= day]
+        percent: Decimal = max(in_force, key=lambda rate: rate["valid_from"])["percent"]
+        return percent
 
     def money(self, rows: list[Row]) -> Decimal:
         return sum((row["quantity"] * row["unit_price"] for row in rows), Decimal(0))

@@ -11,7 +11,9 @@ import psycopg
 import pytest
 
 from marketplace_lakehouse.checks.outside import compare_parcels
+from marketplace_lakehouse.clock import Clock
 from marketplace_lakehouse.contracts import TableContract
+from marketplace_lakehouse.history.build import build_history
 from marketplace_lakehouse.lab import Lab
 from marketplace_lakehouse.lake.bronze import open_bronze
 from marketplace_lakehouse.loads.parcels import load_parcels
@@ -135,6 +137,7 @@ def test_the_check_notices_what_the_lake_does_not_have(
 ) -> None:
     accept(company, 1, 3, MIDNIGHT - timedelta(hours=1))
     list(lab.load_parcels(MIDNIGHT))
+    build_history(lab.catalog, lab.contracts["parcels"], Clock())
     company.execute("UPDATE carrier.parcels SET cost = 60 WHERE id = 1")
     company.execute("DELETE FROM carrier.parcels WHERE id = 2")
     accept(company, 4, 4, MIDNIGHT - timedelta(hours=1))

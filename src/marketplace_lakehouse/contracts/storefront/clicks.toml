@@ -2,6 +2,7 @@ table = "clicks"
 description = "What visitors do on the site and in the app. An event can arrive twice, days late or damaged"
 load = "events"
 key = "event_id"
+changed_at = "happened_at"
 rejected_share_allowed = 0.01
 
 [columns]

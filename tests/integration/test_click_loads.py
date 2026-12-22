@@ -15,7 +15,12 @@ from marketplace_lakehouse.lab import Lab
 from marketplace_lakehouse.lake.bronze import open_bronze
 from marketplace_lakehouse.loads.events import load_events
 from marketplace_lakehouse.loads.result import Loaded
-from marketplace_lakehouse.sources.kafka import Topics, create_clicks_topic, delete_topics
+from marketplace_lakehouse.sources.kafka import (
+    Topics,
+    client,
+    create_clicks_topic,
+    delete_topics,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -34,7 +39,7 @@ def click(event: str, **changes: object) -> bytes:
 
 def send(lab: Lab, *messages: bytes, partition: int | None = None) -> None:
     """One message after the other goes to the next partition, or all of them to one."""
-    producer = Producer({"bootstrap.servers": lab.settings.kafka_bootstrap})
+    producer = Producer(client(lab.settings))
     for n, message in enumerate(messages):
         where = n % 6 if partition is None else partition
         producer.produce(lab.settings.clicks_topic, message, partition=where)
@@ -104,7 +109,7 @@ def test_events_kafka_no_longer_has_are_given_up(
     with Topics.connect(lab.settings) as topics:
         _, end = topics.bounds(lab.settings.clicks_topic)[0]
     until = TopicPartition(lab.settings.clicks_topic, 0, end)
-    kafka = AdminClient({"bootstrap.servers": lab.settings.kafka_bootstrap})
+    kafka = AdminClient(client(lab.settings))
     kafka.delete_records([until])[until].result(30)
     send(lab, click("d3"), partition=0)
 

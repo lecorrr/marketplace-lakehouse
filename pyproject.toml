@@ -1,7 +1,7 @@
 [project]
 name = "marketplace-lakehouse"
-version = "0.2.0"
-description = "Data platform for an online marketplace: PostgreSQL, Kafka events, a partner's API and files loaded into Apache Iceberg on S3"
+version = "0.3.0"
+description = "Data platform for an online marketplace: PostgreSQL, Kafka events, a partner's API and files in Apache Iceberg on S3, with any number as of any moment"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -69,11 +69,13 @@ max-args = 8
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "S105", "S106", "S603", "PLR0913"]
 "src/marketplace_lakehouse/cli.py" = ["T20"]
+"src/marketplace_lakehouse/report.py" = ["T20"]
+"benchmarks/**" = ["T20"]
 
 [tool.mypy]
 strict = true
 plugins = ["pydantic.mypy"]
-files = ["src", "services", "tests"]
+files = ["src", "services", "tests", "benchmarks"]
 mypy_path = ["src", "services/carrier/src", "tests"]
 explicit_package_bases = true
 
@@ -111,7 +113,7 @@ omit = ["*/shop/migrations/*"]
 show_missing = true
 skip_covered = true
 exclude_also = ["if TYPE_CHECKING:"]
-fail_under = 95
+fail_under = 96
 
 [tool.importlinter]
 root_packages = ["marketplace_lakehouse", "carrier_api"]
@@ -122,14 +124,28 @@ name = "Layers. The loads and the checks know nothing of the simulated shop, nor
 type = "layers"
 layers = [
     "marketplace_lakehouse.cli",
+    "marketplace_lakehouse.report",
     "marketplace_lakehouse.compare",
     "marketplace_lakehouse.lab",
     "marketplace_lakehouse.loads | marketplace_lakehouse.checks | marketplace_lakehouse.shop",
+    "marketplace_lakehouse.history",
     "marketplace_lakehouse.sources | marketplace_lakehouse.lake",
-    "marketplace_lakehouse.config",
+    "marketplace_lakehouse.clock | marketplace_lakehouse.config",
     "marketplace_lakehouse.contracts",
     "marketplace_lakehouse.errors",
 ]
+
+[[tool.importlinter.contracts]]
+name = "The history is made from what was loaded and from nothing else"
+type = "forbidden"
+source_modules = ["marketplace_lakehouse.history"]
+forbidden_modules = ["marketplace_lakehouse.sources", "marketplace_lakehouse.config"]
+
+[[tool.importlinter.contracts]]
+name = "Neither the loads nor the shop know that there is a history"
+type = "forbidden"
+source_modules = ["marketplace_lakehouse.loads", "marketplace_lakehouse.shop"]
+forbidden_modules = ["marketplace_lakehouse.history"]
 
 [[tool.importlinter.contracts]]
 name = "The platform and the delivery company's API share nothing but the network between them"
@@ -140,8 +156,10 @@ modules = ["marketplace_lakehouse", "carrier_api"]
 name = "The market and what turns data into rows touch no database, store or network"
 type = "forbidden"
 source_modules = [
+    "marketplace_lakehouse.clock",
     "marketplace_lakehouse.contracts",
     "marketplace_lakehouse.shop.clicks",
+    "marketplace_lakehouse.shop.ledger",
     "marketplace_lakehouse.shop.market",
     "marketplace_lakehouse.shop.parcels",
     "marketplace_lakehouse.shop.price_lists",

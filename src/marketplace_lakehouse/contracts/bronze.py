@@ -10,13 +10,12 @@ not stop the others.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
-
 import pyarrow as pa
 
 from marketplace_lakehouse.contracts.model import TableContract
 
 _TIME = pa.timestamp("us", tz="UTC")
+# The same for all rows of a commit, and later than in any commit before it. The table fills it in.
 _LOADED_AT = pa.field("_loaded_at", _TIME, nullable=False)
 # Null for a row that can be used.
 REJECTED = pa.field("_rejected", pa.string())
@@ -32,7 +31,8 @@ READ_COLUMNS = pa.schema(
 )
 CHANGE_COLUMNS = pa.schema(
     [
-        # r: was there when capture started, c: inserted, u: updated, d: deleted
+        # r: was there when capture started, c: inserted, u: updated, d: deleted, t: the table was
+        # emptied, which is one change for all its rows
         pa.field("_op", pa.string(), nullable=False),
         # The change's place in the shop's log. Together with the operation it names the change.
         pa.field("_lsn", pa.int64(), nullable=False),
@@ -70,8 +70,9 @@ _ORIGINS = {"changes": CHANGE_COLUMNS, "events": EVENT_COLUMNS, "files": FILE_CO
 def with_origin(rows: pa.Table, origin: pa.Schema, **values: object) -> pa.Table:
     """Adds where the rows came from. A list has a value for every row, anything else goes for
     all of them."""
-    values["_loaded_at"] = datetime.now(UTC)
     for field in origin:
+        if field == _LOADED_AT:
+            continue
         value = values[field.name]
         rows = rows.append_column(
             field,
@@ -83,12 +84,13 @@ def with_origin(rows: pa.Table, origin: pa.Schema, **values: object) -> pa.Table
 
 
 def bronze_schema(contract: TableContract) -> pa.Schema:
-    """Only the key and the origin are required, and of a row that can be rejected the origin.
+    """Only the key and the origin are required. Of a row that can be rejected, and of a change that
+    can be about the whole table, only the origin.
 
     A deleted row has nothing but its key, and a column added to the contract later is empty in the
     rows that were loaded before it.
     """
-    required = None if contract.can_reject else contract.key
+    required = None if contract.can_reject or contract.load == "changes" else contract.key
     shared = [
         pa.field(column.name, column.arrow, nullable=column.name != required)
         for column in contract.columns

@@ -7,9 +7,12 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 import pytest
+from pyiceberg.expressions import IsNull
 
 from marketplace_lakehouse.checks.outside import compare_files
-from marketplace_lakehouse.checks.state import read_latest
+from marketplace_lakehouse.clock import Clock
+from marketplace_lakehouse.history.build import build_history
+from marketplace_lakehouse.history.tables import open_history
 from marketplace_lakehouse.lab import Lab
 from marketplace_lakehouse.lake.bronze import open_bronze
 from marketplace_lakehouse.loads.price_lists import load_price_lists
@@ -50,8 +53,10 @@ def load(lab: Lab, inbox: Inbox, namespace: str) -> Loaded:
 
 
 def current_prices(lab: Lab, namespace: str) -> dict[int, Decimal]:
-    rows = read_latest(lab.catalog, lab.contracts["price_lists"], namespace)
-    return {row["product_id"]: row["price"] for row in rows.to_pylist()}
+    contract, history = lab.contracts["price_lists"], f"history_{namespace}"
+    build_history(lab.catalog, contract, Clock(), bronze=namespace, history=history)
+    lines = open_history(lab.catalog, contract, history).read(where=IsNull(term="_known_to"))
+    return {line["product_id"]: line["price"] for line in lines.to_pylist()}
 
 
 def test_a_seller_can_go_back_to_the_first_list(lab: Lab, namespace: str) -> None:

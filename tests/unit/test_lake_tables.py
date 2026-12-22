@@ -2,15 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
-from datetime import UTC, datetime
-from pathlib import Path
+from collections.abc import Callable
+from datetime import UTC, datetime, tzinfo
 
 import pyarrow as pa
 import pytest
 from pyiceberg.catalog import Catalog
-from pyiceberg.catalog.sql import SqlCatalog
-from pyiceberg.expressions import GreaterThanOrEqual
+from pyiceberg.expressions import EqualTo, GreaterThanOrEqual, LessThan
 
 from marketplace_lakehouse.errors import ConcurrentLoadError, LakeError
 from marketplace_lakehouse.lake.tables import LakeTable
@@ -24,19 +22,11 @@ SCHEMA = pa.schema(
         pa.field("_offset", pa.int64(), nullable=False),
     ]
 )
+STAMPED = SCHEMA.append(pa.field("_loaded_at", TIME, nullable=False))
 MIDNIGHT = datetime(2026, 9, 23, 21, tzinfo=UTC)
 PARTITION = "_partition"
 
 Open = Callable[[], LakeTable]
-
-
-@pytest.fixture
-def catalog(tmp_path: Path) -> Iterator[Catalog]:
-    catalog = SqlCatalog(
-        "local", uri=f"sqlite:///{tmp_path}/catalog.db", warehouse=f"file://{tmp_path}/warehouse"
-    )
-    yield catalog
-    catalog.close()
 
 
 @pytest.fixture
@@ -128,6 +118,83 @@ def test_the_second_of_two_loads_from_one_position_is_refused(open_table: Open) 
     assert sorted(open_table().read("id")["id"].to_pylist()) == list(range(15))
 
 
+@pytest.fixture
+def open_stamped(catalog: Catalog) -> Open:
+    return lambda: LakeTable.open(catalog, "bronze.offers", STAMPED, day_of="_as_of")
+
+
+def test_commits_are_told_apart_by_their_stamps(open_stamped: Open) -> None:
+    open_stamped().append([rows(0, 2), rows(2, 1, MIDNIGHT.replace(day=24))])
+    open_stamped().append([rows(3, 4)])
+
+    first, second = open_stamped().stamps_after(None)
+
+    assert open_stamped().stamps_after(None) == {first: 3, second: 4}
+    assert open_stamped().stamps_after(first) == {second: 4}
+    assert open_stamped().stamps_after(second) == {}
+
+
+def test_a_clock_that_was_set_back_does_not_confuse_them(
+    open_stamped: Open, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Stopped(datetime):
+        @classmethod
+        def now(cls, tz: tzinfo | None = None) -> datetime:  # type: ignore[override]
+            return MIDNIGHT.astimezone(tz)
+
+    monkeypatch.setattr("marketplace_lakehouse.lake.tables.datetime", Stopped)
+    for n in range(3):
+        open_stamped().append([rows(n, 1)])
+
+    at_midnight = int(MIDNIGHT.timestamp()) * 1_000_000
+    assert [*open_stamped().stamps_after(None)] == [at_midnight + n for n in range(3)]
+
+
+def test_a_commit_can_leave_a_note(open_table: Open) -> None:
+    open_table().append([rows(0, 1)], {"mlh.built-to": "7"})
+    open_table().append([SCHEMA.empty_table()], {"mlh.built-to": "8"})
+    open_table().append([rows(1, 1)])
+
+    assert [note.get("mlh.built-to") for note in open_table().notes()] == [None, "8", "7"]
+
+
+def test_rows_are_replaced_and_added_in_one_commit(open_table: Open) -> None:
+    today, tomorrow = MIDNIGHT, MIDNIGHT.replace(day=24)
+    open_table().append([rows(0, 3, today), rows(3, 3, tomorrow)])
+
+    open_table().rewrite(
+        LessThan(term="_as_of", value=tomorrow),
+        rows(1, 1, today),
+        [rows(9, 1, tomorrow)],
+        {"a": "b"},
+    )
+
+    assert sorted(open_table().read("id")["id"].to_pylist()) == [1, 3, 4, 5, 9]
+    assert [note.get("a") for note in open_table().notes()][-1] is None
+    assert next(iter(open_table().notes()))["a"] == "b"
+    assert open_table().count(EqualTo(term="_as_of", value=today)) == 1
+
+
+def test_a_rewrite_based_on_an_old_snapshot_is_refused(open_table: Open) -> None:
+    open_table().append([rows(0, 3)])
+    late = open_table()
+    open_table().append([rows(3, 1)])
+
+    with pytest.raises(ConcurrentLoadError, match="nothing was written"):
+        late.rewrite(LessThan(term="id", value=2), SCHEMA.empty_table(), [])
+
+    assert open_table().read("id").num_rows == 4
+
+
+def test_an_answer_without_a_row_has_the_same_types(open_stamped: Open) -> None:
+    open_stamped().append([rows(0, 1)])
+
+    nothing = open_stamped().read("id", "price", where=LessThan(term="id", value=0))
+
+    assert nothing.num_rows == 0
+    assert nothing.schema == open_stamped().read("id", "price").schema
+
+
 def test_a_table_that_retries_commits_is_refused(catalog: Catalog, open_table: Open) -> None:
     open_table()
     with catalog.load_table("bronze.offers").transaction() as transaction:
@@ -144,7 +211,7 @@ def test_a_column_the_contract_gained_is_added(catalog: Catalog, open_table: Ope
     table = LakeTable.open(catalog, "bronze.offers", wider, day_of="_as_of")
     table.append([rows(2, 1).append_column("warranty", pa.array([24], pa.int32()))])
 
-    found = open_table().read("id", "warranty").sort_by("id")
+    found = table.read("id", "warranty").sort_by("id")
     assert found["warranty"].to_pylist() == [None, None, 24]
 
 

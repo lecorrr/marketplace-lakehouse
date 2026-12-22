@@ -17,11 +17,12 @@ capture was down for long, or the shop was very busy.
 ```sh
 uv run mlh recapture
 uv run mlh load
+uv run mlh build
 uv run mlh check
 ```
 
-The tables are copied again. The lake keeps what it had, and rows deleted in the meantime count as
-deleted. What a row looked like in between is gone.
+The tables are copied again. The lake keeps what it had, and rows deleted in the meantime have
+their end at the time of the copy. What a row looked like in between is gone.
 
 ## `nothing is being captured: the connector is STOPPED` (or `PAUSED`, `MISSING`)
 
@@ -46,29 +47,21 @@ docker compose logs connect | grep -E "ERROR|Caused by" | tail
 The first copy of a very large table can also take longer than that. Then the next load waits for
 the rest.
 
-## `the shop emptied the table`
-
-A `TRUNCATE` is one entry in the log that does not say which rows went. Loading on would leave
-them all in the lake, so the load stops at that entry.
-
-```sh
-uv run mlh recapture --anew offers
-uv run mlh load
-```
-
-The table begins again with an empty topic. What the lake had stays under the name the command
-prints, for example `bronze.offers_until_20261222_131500`, and is still a normal Iceberg table.
-
 ## `the topic was created again` and `the changes in between are gone`
 
 The lake is further than the topic, or the topic starts after the place the lake has reached:
 someone deleted it, or no load ran for the seven days Kafka keeps changes. Nothing can fill the
-gap from Kafka, so the tables begin again as above:
+gap from Kafka, so the tables begin again:
 
 ```sh
 uv run mlh recapture --anew offers orders shipments
 uv run mlh load
+uv run mlh build
 ```
+
+They begin with empty topics and a new copy. What the lake had stays under the name the command
+prints, for example `bronze.offers_until_20261222_131500`. It is still a normal Iceberg table, and
+the history goes on across both.
 
 The clicks have no copy to begin from. What the lake has of them is kept under another name, and
 the table begins again with what the new topic has:
@@ -76,6 +69,7 @@ the table begins again with what the new topic has:
 ```sh
 uv run mlh set-aside clicks
 uv run mlh load storefront
+uv run mlh build storefront
 ```
 
 ## `events ... of partition ... are gone, Kafka kept them for too short`
@@ -88,6 +82,47 @@ days. They cannot be brought back. The offsets in the message say how many there
 The parcels wait. A load after the API is back asks for everything since the last good one, so
 nothing has to be repeated by hand. `refused GET /v1/parcels: 401` is different: the key is wrong.
 Compose gives the API the key from `.env` when it starts, so after a change run `make up`.
+
+## `BEHIND` in `mlh check history`
+
+Something was loaded that is not in the history yet. `uv run mlh build` takes it in. It does not
+matter how much there is or how late it runs: since when something was known goes by its load.
+
+`the last load is still running or was interrupted`: a build does not start from half a load. Wait
+for it, or finish it with `uv run mlh load`, and build again.
+
+## `left over` or `BROKEN` after a build
+
+`mlh check source` compares every row with its source. While the shop is busy, rows that changed
+since the load differ; load, build and check again. If the same rows still differ:
+
+- `left over` in a table that is read by watermark: the shop has deleted rows, which such a load
+  never hears of. The table needs another load (see
+  [decision 2](decisions/0002-one-load-per-table.md)). Until then `uv run mlh set-aside products`
+  and a new load bring a full copy, and the rows that are not in it get their end.
+- `left over` in a captured table: it was emptied while nothing was being captured, so the new
+  copy was empty too and nobody told the lake. `TRUNCATE` it once more, now that it is captured.
+- Anything else, and `BROKEN` in `mlh check history`, is a mistake in the history. Make it again
+  from what was loaded, and if that does not help, look at the row's life:
+
+```sh
+uv run mlh build --anew offers
+uv run mlh versions offers 3182
+```
+
+## A number is not what it was in last week's report
+
+That is as it should be: orders are cancelled and rates corrected after a report. This shows on
+which morning the number changed, and to what:
+
+```sh
+uv run mlh numbers 2026-09-26
+uv run mlh versions orders 1537
+uv run mlh versions commission_rates 10
+```
+
+`known since` in the versions says when the lake heard of it. If a number was wrong on the very
+morning, and what it lacked had long happened, look for a load that ran late or failed.
 
 ## `TOO MANY` in `mlh check rejected`
 
@@ -106,22 +141,25 @@ source still has:
 ```sh
 uv run mlh set-aside price_lists
 uv run mlh load sellers
+uv run mlh build sellers
 ```
 
 For the clicks that is what Kafka has of the last seven days. The older ones stay in the table
-that was set aside.
+that was set aside, and in the history. Rows that were rejected before are known since now.
 
 ## `another load committed first, nothing was written`
 
-Two loads ran at the same time and this one lost. Nothing is wrong with the data. Run it again,
-and find out what started the second one.
+Two loads or two builds ran at the same time and this one lost. Nothing is wrong with the data.
+Run it again, and find out what started the second one.
 
 ## `BROKEN` or `UNDECIDED` in `mlh check contracts`
 
 `BROKEN`: the shop dropped, renamed or changed a column the contract names. Loads of tables read
 in full or by watermark stop before reading anything. Agree on the change with the shop's owners,
 then change the contract. A column that changed its type also needs a decision about the rows
-already in the lake: the load refuses to mix types.
+already in the lake, because the load refuses to mix types. If the new type can hold the old
+values, begin the table again (`mlh recapture --anew` for a captured one, `mlh set-aside` for any
+other), load it, and make its history again with `uv run mlh build --anew <table>`.
 
 `UNDECIDED`: the shop has a new column. Loads go on without it. Add it to the contract's `columns`
 to load it, or to `not_shared` with the reason to leave it. Then run `uv run mlh prepare`.
@@ -142,5 +180,5 @@ Start capture again. If the lake can do without it for longer, drop the slot
 `uv run mlh reset --yes` empties the shop, its topics, the sellers' files and the lake.
 `make clean` also deletes the services' data; after it, run `make up`.
 
-`the shop was opened by simulator 1 and this is 2`: a newer version plays the same days in another
+`the shop was opened by simulator 2 and this is 3`: a newer version plays the same days in another
 way, so the shop has to start over with the command above.

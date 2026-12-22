@@ -64,6 +64,10 @@ def test_the_truth_agrees_with_a_second_bookkeeper(seed: int) -> None:
         assert truth.offers_on_sale == sum(offer["status"] == "active" for offer in offers)
         assert truth.price_total == sum(offer["price"] for offer in offers)
         assert truth.offer_versions == book.offer_versions
+        known = market.numbers_so_far()
+        assert {day: (of["turnover_kept"], of["commission"]) for day, of in known.items()} == (
+            book.earned()
+        )
 
 
 @settings(max_examples=15, deadline=None)

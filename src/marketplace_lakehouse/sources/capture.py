@@ -182,7 +182,7 @@ class ChangeCapture:
             "tombstones.on.delete": "false",
             # The marks wait_until_captured() leaves in the log are not for Kafka.
             "message.prefix.exclude.list": "mlh",
-            # A truncated table has to be noticed, not skipped, which is the default.
+            # By default an emptied table is skipped, and the lake would keep its rows.
             "skipped.operations": "none",
             # Keeps the slot moving, and the shop's log short, while the tables are quiet.
             "heartbeat.interval.ms": "1000",

@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.3.0 (2026-12-22)
+
+The history: any number as of any moment, as it was and as we knew it.
+
+- `mlh build` makes every version of every row from what was loaded, with two times: since when it
+  was so in the shop, and since when the lake knew it. It can run after every load or once a week,
+  and the history comes out the same. `mlh build --anew offers` makes a table again.
+- `mlh numbers <day>` shows a day's numbers as they were known on every morning since,
+  `mlh at <moment>` what there was in the shop at some moment, with `--known-at` as far as was
+  known at another, and `mlh versions <table> <key>` the life of one row.
+- Two numbers that go on changing after their day: the turnover without the cancelled orders, and
+  the marketplace's commission at the rates in force on that day.
+- `mlh check truth` asks about every day on every evening since, which makes 560 numbers in the
+  demo where it was 108 before. `mlh check history` looks for versions that overlap or that a sale
+  contradicts.
+- The simulated shop has a clock, so that a load in December can be known on an evening in
+  September.
+- An emptied table (`TRUNCATE`) is loaded like any other change and no longer stops the load.
+- All times that are printed are Kyiv's.
+- The clients of Kafka no longer print that they try something again.
+
+A shop opened by 0.2.0 has to start over: `uv run mlh reset --yes`, or `make demo`.
+
 ## 0.2.0 (2026-12-22)
 
 What comes from outside the shop: clicks, parcels and price lists.

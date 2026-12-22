@@ -9,7 +9,7 @@ from pyiceberg.catalog import Catalog
 from marketplace_lakehouse.config import Settings
 from marketplace_lakehouse.contracts import TableContract
 from marketplace_lakehouse.errors import SourceError
-from marketplace_lakehouse.lake.bronze import BRONZE, open_bronze
+from marketplace_lakehouse.lake.bronze import BRONZE, UNFINISHED, open_bronze
 from marketplace_lakehouse.loads.result import Loaded
 from marketplace_lakehouse.sources.debezium import to_rows
 from marketplace_lakehouse.sources.kafka import Topics
@@ -42,10 +42,11 @@ def load_changes(
         rows = 0
         while start < end:
             messages = topics.read(topic, 0, start, end, changes_per_commit)
-            if not messages:
-                break
-            rows += table.append([to_rows(messages, contract)])
-            start = messages[-1].offset + 1
+            # With fewer than that many it has come to the end. There can be none at all: Kafka's
+            # own marks have offsets too.
+            start = messages[-1].offset + 1 if len(messages) >= changes_per_commit else end
+            note = {UNFINISHED: "true"} if start < end else {}
+            rows += table.append([to_rows(messages, contract)], note)
         yield Loaded(contract.table, "changes", rows)
 
 

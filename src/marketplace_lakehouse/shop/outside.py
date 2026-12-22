@@ -16,6 +16,7 @@ from marketplace_lakehouse.config import Settings
 from marketplace_lakehouse.errors import SourceError
 from marketplace_lakehouse.shop.price_lists import SentFile
 from marketplace_lakehouse.sources.inbox import Inbox
+from marketplace_lakehouse.sources.kafka import client
 from marketplace_lakehouse.sources.price_files import file_name
 
 _PATIENCE_SECONDS = 60.0
@@ -53,8 +54,8 @@ def send_clicks(settings: Settings, clicks: pa.Table, broken: list[bytes]) -> No
 
     failures: list[Any] = []
     producer = Producer(
-        {
-            "bootstrap.servers": settings.kafka_bootstrap,
+        client(settings)
+        | {
             "enable.idempotence": True,
             # The one Kafka's own clients use, so that a visitor stays in one partition.
             "partitioner": "murmur2_random",

@@ -1,33 +1,21 @@
-"""Messages recorded from Debezium 3.7.1 reading PostgreSQL 18, not written by hand."""
+"""Debezium's messages as rows."""
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable
 from datetime import UTC, datetime
 from decimal import Decimal
-from pathlib import Path
 from typing import Any
 
 import pytest
+from support.recorded import message, recorded
 
 from marketplace_lakehouse.contracts import load_contracts
 from marketplace_lakehouse.errors import ContractError, LakehouseError, SourceError
 from marketplace_lakehouse.sources.debezium import to_rows
 from marketplace_lakehouse.sources.messages import Message
 
-RECORDED = Path(__file__).parents[1] / "fixtures" / "debezium"
 OFFERS = load_contracts()["offers"]
-
-
-def recorded(table: str) -> list[dict[str, Any]]:
-    lines = (RECORDED / f"{table}.jsonl").read_text("utf-8").splitlines()
-    return [json.loads(line) for line in lines]
-
-
-def message(event: dict[str, Any]) -> Message:
-    key = None if event["key"] is None else json.dumps(event["key"]).encode()
-    return Message(event["offset"], key, json.dumps(event["value"]).encode())
 
 
 def test_rows_keep_the_order_and_exact_values() -> None:
@@ -54,12 +42,14 @@ def test_a_deleted_row_keeps_only_its_key() -> None:
     assert {row[name] for name in OFFERS.column_names if name != "id"} == {None}
 
 
-def test_an_emptied_table_stops_the_load() -> None:
+def test_an_emptied_table_is_one_row_without_a_key() -> None:
     truncated = recorded("offers")[4]
     assert truncated["key"] is None
 
-    with pytest.raises(SourceError, match="offers, offset 4: the shop emptied the table"):
-        to_rows([message(truncated)], OFFERS)
+    row = to_rows([message(truncated)], OFFERS).to_pylist()[0]
+
+    assert (row["_op"], row["_offset"]) == ("t", 4)
+    assert {row[name] for name in OFFERS.column_names} == {None}
 
 
 def test_moments_that_have_not_come_are_null() -> None:
@@ -77,6 +67,7 @@ def test_moments_that_have_not_come_are_null() -> None:
         (lambda value: value["after"].update(vat=20), ContractError, "contract: vat"),
         (lambda value: value["after"].update(price="1.999"), ContractError, "offers.price is not"),
         (lambda value: value["after"].update(stock="many"), ContractError, "offers.stock is not"),
+        (lambda value: value["after"].update(id=None), SourceError, "offset 2: id is missing"),
         (lambda value: value.update(op="x"), SourceError, "unknown operation 'x'"),
         (lambda value: value.pop("source"), SourceError, "not a Debezium change"),
     ],

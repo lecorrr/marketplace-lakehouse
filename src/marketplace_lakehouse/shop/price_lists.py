@@ -30,7 +30,8 @@ UNUSABLE = 0.01
 LISTED_TWICE = 0.003
 _NO_PRICES = ("договірна", "уточнюйте", "", "0")
 
-# On these days the first seller with an Excel sheet and the first with a plain file go wrong.
+# On these days the first seller with an Excel sheet and the first with a plain file go wrong. The
+# right file comes a day later.
 CUT_SHORT_ON_DAY = 3
 WRONG_LIST_ON_DAY = 5
 
@@ -81,7 +82,8 @@ class PriceLists:
             if (program, day_number, seller) == (PLAIN, WRONG_LIST_ON_DAY, 1):
                 dearer = replace(theirs, price=theirs.price * 11 // 10)
                 lists.append(self._write(rng, program, day, "prices.csv", dearer))
-                lists.append(self._write(rng, program, day, "prices_2.csv", theirs))
+                right = self._write(rng, program, day, "prices_2.csv", theirs)
+                self._again_tomorrow.append(right)
                 continue
             name = "prices.xlsx" if program == EXCEL else "prices.csv"
             evening = self._write(rng, program, day, name, theirs)

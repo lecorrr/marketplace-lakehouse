@@ -7,8 +7,10 @@ import pyarrow as pa
 import pytest
 
 from marketplace_lakehouse.checks.source import compare_with_shop
+from marketplace_lakehouse.clock import Clock
 from marketplace_lakehouse.contracts import TableContract
 from marketplace_lakehouse.errors import ConcurrentLoadError, SourceError
+from marketplace_lakehouse.history.build import build_history
 from marketplace_lakehouse.lab import Lab
 from marketplace_lakehouse.lake.bronze import open_bronze
 from marketplace_lakehouse.loads.batch import load_tables
@@ -63,7 +65,9 @@ def test_only_what_changed_is_read_again(
     assert (first.mode, first.rows) == ("full", 2)
     assert (second.mode, second.rows) == ("incremental", 2)
     assert third.rows == 0
-    (comparison,) = compare_with_shop(lab.shop, lab.catalog, [products], namespace)
+    history = f"history_{namespace}"
+    build_history(lab.catalog, products, Clock(), bronze=namespace, history=history)
+    (comparison,) = compare_with_shop(lab.shop, lab.catalog, [products], history)
     assert comparison.equal
 
 
@@ -142,7 +146,7 @@ def test_two_loads_at_once_do_not_double_rows(
     """The real catalog refuses the second commit, as the local one does in the unit tests."""
     add(app, "one")
     load(lab, products, namespace)
-    row = open_bronze(lab.catalog, products, namespace).read()
+    row = open_bronze(lab.catalog, products, namespace).read().drop_columns("_loaded_at")
     first = open_bronze(lab.catalog, products, namespace)
     second = open_bronze(lab.catalog, products, namespace)
 

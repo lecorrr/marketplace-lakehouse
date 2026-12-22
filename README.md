@@ -9,11 +9,49 @@ full, read by watermark, or captured change by change from the database's log wi
 Kafka. So do the clicks on its site from Kafka, the parcels from a delivery company's API, and the
 price lists its sellers send as CSV and Excel files.
 
+From what was loaded the lake makes a history that can answer for any moment: what the offers cost
+at five past two last Friday, or which commission a report said on Monday and which one is right.
+
 The simulator knows what really happened on every day, so the lake is not checked against itself.
 Every row of the shop is compared with it, every click and every file is accounted for, and every
-day's orders, turnover, visitors, deliveries and prices have to equal the truth.
+day's orders, commission, visitors, deliveries and prices have to equal the truth, on each evening
+since.
 
-Two of the seven parts are complete. The [roadmap](#roadmap) has all of them.
+Three of the seven parts are complete. The [roadmap](#roadmap) has all of them.
+
+## What was the commission on 26 September?
+
+That depends on the morning you ask:
+
+| Asked on                               |       27 Sep |       28 Sep |       29 Sep |       30 Sep |
+| -------------------------------------- | -----------: | -----------: | -----------: | -----------: |
+| Turnover, without the cancelled orders | 3,291,653.84 | 3,166,059.88 | 3,166,059.88 | 3,166,059.88 |
+| Commission                             |   217,553.83 |   210,513.37 |   208,649.55 |   208,649.55 |
+| Cost of delivery                       |     9,548.00 |     9,603.00 |     9,603.00 |     9,614.73 |
+| Visitors                               |        6,688 |        6,726 |        6,762 |        6,768 |
+
+On the 27th seven of the day's customers cancelled, and the delivery company heard of a parcel it
+had taken in the evening before. On the 28th somebody corrected a category's rate, with effect
+from the 26th. On the 29th a parcel was weighed again. All the while phones that had been offline
+sent in their visits. Every one of these numbers was right when it was asked for. A table that has
+only the present can say the last column, and nobody can tell why last week's report said
+something else.
+
+So every version of every row has two times: since when it was so in the shop, and since when the
+lake knew it. Textbooks call that a bitemporal table, and its first half a slowly changing
+dimension of type 2. A question can be asked with either:
+
+```sh
+uv run mlh numbers 2026-09-26                                             # the table above
+uv run mlh at '2026-09-26 14:05'                                          # what was on sale then
+uv run mlh at '2026-09-26 14:05' --known-at '2026-09-27'                  # as far as we knew
+uv run mlh versions offers 3182                                           # one offer's life
+```
+
+The simulator also knows what a perfect report would have said on each evening. `mlh check truth`
+asks the lake about every day on every evening since, and in the demo 560 of 560 numbers are
+right. `mlh check history` compares it with the receipts: each of the 3,632 items has to be sold
+at the price that the history has for the offer at that second.
 
 ## What each way of loading misses
 
@@ -74,7 +112,8 @@ Check: rejected
 
 On the third day of a full-size shop 535,000 clicks loaded in 5.5 s, 198,000 price-list lines from
 114 files in 6.9 s and 3,600 parcel updates in 0.5 s, on two cores of a cloud machine that also
-ran all the services.
+ran all the services. The history took in such a day, 810,000 rows, in 8 s and 1.1 GB of memory.
+What the shop looked like at some moment is known half a second after the question.
 
 ## How it works
 
@@ -87,19 +126,29 @@ flowchart LR
     kafka --> events[Event loads]
     simulator -- parcels --> carrier[The delivery company's API] --> parcels[Parcel loads]
     simulator -- price lists --> inbox[(S3: the sellers' inbox)] --> files[File loads]
-    batch & changes & events & parcels & files --> lake[(Iceberg tables on S3)]
-    lake --> checks{Checks}
+    batch & changes & events & parcels & files --> bronze[(Iceberg: every row that arrived)]
+    bronze -- build --> history[(Iceberg: every version, with its two times)]
+    history --> answers([Any number as of any moment])
+    history --> checks{Checks}
     shop & kafka & carrier & inbox -- everything again --> checks
     simulator -- what really happened --> checks
 ```
 
 - **Nothing lost, nothing doubled.** A load keeps no record of its progress. It asks the table how
   far it goes: the largest time or Kafka offset in the statistics Iceberg keeps for every file.
-  Rows and position are one commit, so they cannot disagree. A test kills a load at twelve random
-  moments, and the next one always finishes the work.
+  Rows and position are one commit, so they cannot disagree. A test kills loads and builds at two
+  dozen random moments, and the next one always finishes the work.
 - **Two loads at once are safe.** PyIceberg answers a refused commit by trying again, which would
   add the same rows twice. These tables are created with that turned off, and a test makes two
   loads race: one wins, the other says so.
+- **The history can be made again.** It comes from the loaded rows and nothing else, and since
+  when something is known is a matter of the load that brought it, not of the build. Whether it is
+  built after every load or once from the beginning, every row comes out the same.
+- **A build writes only what it must.** A table of versions is partitioned by the day they ended.
+  Those that have no end yet are in one partition, which is written again; the others never are.
+  After 30 days of 500,000 offers a build writes 15 MB that way, and
+  [58 MB](docs/decisions/0010-the-history-is-made-from-what-was-loaded.md) if the versions are
+  partitioned by the day they began.
 - **No late rows missed.** `updated_at` is when a transaction started, not when it was committed.
   An incremental load therefore reads only up to the start of the oldest transaction still open.
 - **Personal data stays out.** Names and phone numbers are not in the contracts, so the database
@@ -129,7 +178,8 @@ make demo         # a week of a small shop, loaded day by day and checked
 make compare      # its offers loaded in three ways
 ```
 
-The demo ends with the checks:
+The demo ends with the checks, and with one day's numbers as they were known on the mornings after
+it:
 
 ```
 Check: source
@@ -139,9 +189,12 @@ Check: source
   clicks               299,088 rows at the source    299,088 in the lake  equal
   parcels                  919 rows at the source        919 in the lake  equal
   price_lists              106 files at the source        106 in the lake  equal
+Check: history
+  53,649 versions of rows, none overlap
+  3,632 of 3,632 items were sold at the price that the offer had at that moment
 ...
 Check: truth
-  108 of 108 numbers equal what really happened
+  560 of 560 numbers are right, asked at each of 7 midnights about every day before
 ```
 
 Or a step at a time:
@@ -150,7 +203,8 @@ Or a step at a time:
 uv run mlh reset --yes
 uv run mlh open --profile small
 uv run mlh advance --days 2
-uv run mlh load
+uv run mlh load       # what is new at the sources, into bronze
+uv run mlh build      # what is new in bronze, into the history
 uv run mlh check
 uv run mlh status
 ```
@@ -163,12 +217,14 @@ row, the clicks and the sellers' files included.
 
 - `make check`: formatting, lint, import rules, strict types and the unit tests. Needs no
   services.
-- `make integration`: every test, against the running services. Loads are killed and raced,
-  transactions held open, tables emptied, the replication slot dropped, the topics deleted and
-  files replaced while they are read.
+- `make integration`: every test, against the running services. Loads and builds are killed and
+  raced, transactions held open, tables emptied, the replication slot dropped, the topics deleted
+  and files replaced while they are read.
 
 A second bookkeeper in plain Python goes through everything the simulator sends, row by row, and
-has to arrive at the same truth. Hypothesis sends the parsers whatever it can think of.
+has to arrive at the same truth. Hypothesis sends the parsers whatever it can think of, and leads
+rows through random lives of changes, deletions, stopped captures and repeated messages: at every
+moment, as known at any other, the history has to say what a plain list of events says.
 
 CI runs both, with the same Compose file, then the demo and the comparison.
 
@@ -180,9 +236,10 @@ CI runs both, with the same Compose file, then the demo and the comparison.
 | 2. Ingestion: full, incremental and change data capture from the database         | 0.1.0   |
 | Click events, a delivery company's API, the sellers' price files                  | 0.2.0   |
 | 3. Storage: Iceberg on S3, partitioned by day                                     | 0.1.0   |
-| Compaction, and partitioning chosen by measurement                                | planned |
-| 4. History: any number as of any moment, "as we knew it then" against "as it was" | next    |
-| 5. Warehouse: dbt models on Amazon Redshift, and the same models on Trino         | planned |
+| The history's partitions, chosen by measurement                                   | 0.3.0   |
+| Compaction, and old snapshots expired                                             | planned |
+| 4. History: any number as of any moment, "as we knew it then" against "as it was" | 0.3.0   |
+| 5. Warehouse: dbt models on Amazon Redshift, and the same models on Trino         | next    |
 | 6. Operations: Airflow, backfills, freshness and completeness checks, alerts      | planned |
 | 7. AWS with Terraform: S3, Glue and Redshift, created and destroyed by a command  | planned |
 
@@ -191,7 +248,10 @@ CI runs both, with the same Compose file, then the demo and the comparison.
 - The shop and its data are invented. Volumes, prices and habits are plausible, not measured.
 - It is a lab on one machine: one Kafka broker, one database, no replicas, no TLS between
   services.
-- Every load adds files and nothing merges them yet.
+- Every load and every build adds files and snapshots, and nothing merges or expires them yet. The
+  time to plan a query grows with them.
+- The history has what the loads have seen. A row that is read by watermark twice a day has at
+  most two versions a day, whatever happened in between.
 
 ## License
 

@@ -94,7 +94,10 @@ class TableContract(BaseModel):
     description: str
     load: Load
     key: str = "id"
+    # When a row was last changed; when an event happened; the day a line in a file is about.
     changed_at: str = "updated_at"
+    # Of the files that have the same values in these columns only the last one counts.
+    one_file_per: list[str] = Field(default_factory=list)
     # How long after its changed_at a row can still turn up. A database can be asked what is on its
     # way, a partner's API cannot.
     late_by_hours: int = Field(default=0, ge=0)
@@ -125,9 +128,8 @@ class TableContract(BaseModel):
 
     @model_validator(mode="after")
     def _roles_point_at_shared_columns(self) -> Self:
-        roles = [("key", self.key)]
-        if self.load in ("full", "incremental", "changes"):
-            roles.append(("changed_at", self.changed_at))
+        roles = [("key", self.key), *(("one_file_per", name) for name in self.one_file_per)]
+        roles.append(("changed_at", self.changed_at))
         for role, name in roles:
             if name not in self.declared:
                 raise ValueError(f"{role} is {name!r}, which is not one of the columns")
@@ -139,6 +141,8 @@ class TableContract(BaseModel):
     def _load_and_rules_suit_the_source(self) -> Self:
         if self.load not in _LOADS[self.source]:
             raise ValueError(f"load is {self.load!r}, which there is not for the {self.source}")
+        if (self.load == "files") != bool(self.one_file_per):
+            raise ValueError("one_file_per is for files, and they need it")
         if self.source == "shop" and (self.rules or self.rejected_share_allowed):
             raise ValueError("rows of the shop's own database are never rejected")
         return self

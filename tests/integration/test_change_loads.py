@@ -13,12 +13,12 @@ from confluent_kafka import OFFSET_END, TopicPartition
 from confluent_kafka.admin import AdminClient
 
 from marketplace_lakehouse.checks.source import compare_with_shop
-from marketplace_lakehouse.compare import count_versions
 from marketplace_lakehouse.errors import SourceError
+from marketplace_lakehouse.history.build import build_history
+from marketplace_lakehouse.history.tables import open_history
 from marketplace_lakehouse.lab import Lab
-from marketplace_lakehouse.lake.bronze import open_bronze
 from marketplace_lakehouse.shop.profiles import PROFILES
-from marketplace_lakehouse.sources.kafka import delete_topics
+from marketplace_lakehouse.sources.kafka import client, delete_topics
 
 pytestmark = pytest.mark.integration
 
@@ -35,8 +35,15 @@ def load(lab: Lab) -> dict[str, int]:
 
 
 def differences(lab: Lab) -> list[str]:
-    tables = compare_with_shop(lab.shop, lab.catalog, lab.contracts_of("shop"))
+    contracts = lab.contracts_of("shop")
+    for contract in contracts:
+        build_history(lab.catalog, contract, lab.clock())
+    tables = compare_with_shop(lab.shop, lab.catalog, contracts)
     return [str(table) for table in tables if not table.equal]
+
+
+def versions(lab: Lab) -> int:
+    return open_history(lab.catalog, lab.contracts["offers"]).contents().rows
 
 
 def ask_connector(lab: Lab, action: str, until: str) -> None:
@@ -69,9 +76,8 @@ def test_no_version_of_an_offer_is_lost(lab: Lab) -> None:
         truth = lab.simulation.advance().truth
     load(lab)
 
-    offers = open_bronze(lab.catalog, lab.contracts["offers"]).read()
-
-    assert count_versions(lab.contracts["offers"], offers) == truth.offer_versions
+    assert differences(lab) == []
+    assert versions(lab) == truth.offer_versions
 
 
 def test_a_new_copy_notices_what_was_deleted_in_between(lab: Lab, app: psycopg.Connection) -> None:
@@ -112,7 +118,7 @@ def test_changes_kafka_no_longer_has_stop_the_load(lab: Lab, app: psycopg.Connec
     app.execute("UPDATE offers SET stock = stock + 1")
     lab.capture.wait_until_captured()
     offers = TopicPartition(f"{lab.settings.shop_database}.public.offers", 0, OFFSET_END)
-    kafka = AdminClient({"bootstrap.servers": lab.settings.kafka_bootstrap})
+    kafka = AdminClient(client(lab.settings))
     kafka.delete_records([offers])[offers].result(30)
     with pytest.raises(SourceError, match="the changes in between are gone"):
         load(lab)
@@ -137,15 +143,37 @@ def test_a_topic_that_was_created_again_stops_the_load(lab: Lab) -> None:
     assert differences(lab) == []
 
 
-def test_an_emptied_table_can_begin_again(lab: Lab) -> None:
+def test_an_emptied_table_loses_its_rows_and_keeps_its_history(lab: Lab) -> None:
     load(lab)
+    assert differences(lab) == []
+    before = versions(lab)
     with psycopg.connect(lab.settings.shop_conninfo("shop_owner")) as owner:
         owner.execute("TRUNCATE offers")
-    with pytest.raises(SourceError, match="the shop emptied the table"):
-        load(lab)
 
-    (aside,) = lab.recapture(anew=["offers"])
-    load(lab)
+    assert load(lab)["offers"] == 1
 
     assert differences(lab) == []
-    assert lab.catalog.load_table(aside).scan().to_arrow().num_rows > 0
+    assert versions(lab) == before > 0
+
+
+def test_a_table_emptied_while_nobody_watched_has_to_be_emptied_again(
+    lab: Lab, app: psycopg.Connection
+) -> None:
+    """A copy of an empty table is not a single message."""
+    app.execute(
+        "INSERT INTO offers (product_id, seller_id, price, stock, status) "
+        "VALUES (1, 1, 10, 5, 'active')"
+    )
+    load(lab)
+    assert differences(lab) == []
+    lab.capture.remove()
+    with psycopg.connect(lab.settings.shop_conninfo("shop_owner"), autocommit=True) as owner:
+        owner.execute("TRUNCATE offers")
+        lab.start_capture()
+        load(lab)
+        assert ["left_over=1" in table for table in differences(lab)] == [True]
+
+        owner.execute("TRUNCATE offers")
+        load(lab)
+
+    assert differences(lab) == []

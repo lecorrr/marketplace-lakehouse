@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import date
 from decimal import Decimal
 
 import numpy as np
@@ -18,6 +17,7 @@ from marketplace_lakehouse.shop.columns import (
     moments,
     money,
 )
+from marketplace_lakehouse.shop.ledger import Rate
 
 _UNSET = pa.timestamp("us", tz="UTC")
 
@@ -55,16 +55,14 @@ def categories(created: Ints) -> pa.Table:
     )
 
 
-def commission_rate(
-    id_: int, category_id: int, percent: str, valid_from: date, entered_at: int
-) -> pa.Table:
+def commission_rate(id_: int, rate: Rate, entered_at: int) -> pa.Table:
     at = moments(np.array([entered_at]))
     return pa.table(
         {
             "id": pa.array([id_], pa.int64()),
-            "category_id": pa.array([category_id], pa.int64()),
-            "percent": pa.array([Decimal(percent)], pa.decimal128(5, 2)),
-            "valid_from": pa.array([valid_from], pa.date32()),
+            "category_id": pa.array([rate.category], pa.int64()),
+            "percent": pa.array([Decimal(rate.hundredths).scaleb(-2)], pa.decimal128(5, 2)),
+            "valid_from": pa.array([rate.valid_from], pa.date32()),
             "created_at": at,
             "updated_at": at,
         }

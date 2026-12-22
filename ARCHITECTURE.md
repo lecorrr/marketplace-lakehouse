@@ -7,30 +7,38 @@ and the lint-imports step of `make check` enforces that.
 
 | Module      | What it owns                                                                                                           |
 | ----------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `cli`       | the `mlh` command: parses arguments, prints results                                                                    |
+| `cli`       | the `mlh` command: parses arguments, runs what they ask for                                                            |
+| `report`    | what the commands print                                                                                                |
 | `compare`   | one table loaded in three ways, in a shop and a warehouse of its own                                                   |
 | `lab`       | wires the sources and the lake together from the settings                                                              |
 | `loads`     | what is loaded, from where to where, and in which order                                                                |
 | `checks`    | the lake against the contracts, the sources and the truth                                                              |
 | `shop`      | the marketplace: its schema and roles, and the simulator that plays it and the world around it                         |
+| `history`   | every version of every row, made from what was loaded, and the numbers as of any moment                                |
 | `sources`   | reading: PostgreSQL, Kafka, Kafka Connect, the delivery company's API, the inbox; and turning what they give into rows |
 | `lake`      | Iceberg: the catalog and the warehouse, tables that know how far they are loaded                                       |
 | `config`    | settings from the environment and `.env`                                                                               |
+| `clock`     | what time it was in the shop when something happened here                                                              |
 | `contracts` | what each source shares: one TOML file per table, and the types and rules that follow from it                          |
 | `errors`    | the exceptions the CLI turns into a message                                                                            |
 
 `loads`, `checks` and `shop` do not know each other. A load would work the same against a real
-shop: only `lab` knows that this one is simulated.
+shop: only `lab` knows that this one is simulated. `loads` and `shop` do not know that there is a
+history, and `history` knows no source: it reads what was loaded and nothing else.
 
 `services/carrier` is the delivery company's API, standing in for a partner's service. It has its
 own package and image, and the platform and it share nothing but HTTP. Its records are in a schema
 of the shop's database that the lake's roles cannot look into, because that makes a simulated day
 one transaction.
 
-## A table in the lake
+The lake has two layers. `bronze` has every row that arrived, `history` every version of every
+row, cleaned and in one form, which others call silver. Tables are partitioned by day, in Parquet
+files compressed with zstd.
+
+## Bronze: every row that arrived
 
 Each table has its contract's columns, and columns that say where a row came from. Rows are only
-added. Tables are partitioned by day, in Parquet files compressed with zstd.
+added. `_loaded_at` is the same for all rows of a commit and later than in any commit before it.
 
 Read in full or by watermark, partitioned by `_as_of`:
 
@@ -38,17 +46,17 @@ Read in full or by watermark, partitioned by `_as_of`:
 | ------------ | ------------------------------------------------------------- |
 | `_mode`      | `full` or `incremental`                                       |
 | `_as_of`     | the load has every change made in the shop before this moment |
-| `_loaded_at` | when the load ran                                             |
+| `_loaded_at` | when the load committed it                                    |
 
 Under change capture, partitioned by `_committed_at`:
 
-| Column          | Meaning                                                                    |
-| --------------- | -------------------------------------------------------------------------- |
-| `_op`           | `r` was there when capture started, `c` inserted, `u` updated, `d` deleted |
-| `_lsn`          | the change's place in the shop's log                                       |
-| `_committed_at` | when the shop committed it                                                 |
-| `_offset`       | the message's place in the Kafka topic                                     |
-| `_loaded_at`    | when the load ran                                                          |
+| Column          | Meaning                                                                                                 |
+| --------------- | ------------------------------------------------------------------------------------------------------- |
+| `_op`           | `r` was there when capture started, `c` inserted, `u` updated, `d` deleted, `t` the whole table emptied |
+| `_lsn`          | the change's place in the shop's log                                                                    |
+| `_committed_at` | when the shop committed it                                                                              |
+| `_offset`       | the message's place in the Kafka topic                                                                  |
+| `_loaded_at`    | as above                                                                                                |
 
 Events from a Kafka topic, partitioned by `_arrived_at` and by `_partition`:
 
@@ -57,7 +65,7 @@ Events from a Kafka topic, partitioned by `_arrived_at` and by `_partition`:
 | `_partition`  | the partition of the topic                               |
 | `_offset`     | the message's place in that partition                    |
 | `_arrived_at` | when Kafka got it                                        |
-| `_loaded_at`  | when the load ran                                        |
+| `_loaded_at`  | as above                                                 |
 | `_rejected`   | why the row does not fit its contract; null when it does |
 
 Files from the inbox, one row per line, partitioned by `_uploaded_at`:
@@ -68,15 +76,61 @@ Files from the inbox, one row per line, partitioned by `_uploaded_at`:
 | `_uploaded_at` | when it was put there                                     |
 | `_etag`        | the store's checksum of its content                       |
 | `_line`        | the line, or 0 when the file as a whole could not be read |
-| `_loaded_at`   | when the load ran                                         |
+| `_loaded_at`   | as above                                                  |
 | `_rejected`    | as above                                                  |
 
 The parcels have the columns of a table read by watermark, and `_rejected`.
 
-`checks/state.py` works out a source's present state from these rows: the newest copy of a full
-table, the newest version per key of an incremental one, for captured changes the newest per key
-that is not a deletion, each event once, and the last usable list of each seller for each day.
-Rejected rows count for nothing there.
+## History: every version
+
+The same tables again, without the rejected rows. What describes something that changes has a row
+for each version of it, partitioned by the day of `_valid_to`:
+
+| Column            | Meaning                                                             |
+| ----------------- | ------------------------------------------------------------------- |
+| `_valid_from`     | the row was like this in the shop from here on                      |
+| `_valid_to`       | until just before here; null while it still is                      |
+| `_known_from`     | the lake has known the version since here                           |
+| `_end_known_from` | and since here that it has ended; until then it was the present one |
+
+So the rows of a table at the moment `V`, as they were known at the moment `K`, are those with
+
+```sql
+_valid_from <= V AND _known_from <= K
+AND (_valid_to IS NULL OR _valid_to > V OR _end_known_from > K)
+```
+
+An event happens and does not change. `history.clicks` has each once, however often it was
+delivered, with `_known_from`, partitioned by the day it happened. `history.price_lists` has the
+lines of every list with the file they are from, and `_known_from` and `_known_to`: a seller's
+list counts until another one for the same day takes its place.
+
+**From rows to versions.** What a load brought is first put into one form, whatever kind of load
+it was: a sequence of entries that say how a row was from a moment on, or that it was gone. An
+update begins at the row's `updated_at`, a deletion at its commit. A complete copy of a table says
+of every row it does not have that it was gone by then; so do a full load, the copy at the start
+of a capture and an emptied table, but not an incremental load. Entries that change nothing are
+dropped, and each version ends where the next entry begins. Nothing can begin before what was
+there before it, so if a time runs backwards, the later version begins where the earlier one did.
+
+**How far a build has come** is noted in its own commit: the last bronze commit it has seen, and
+for a captured table the last place in the shop's log. A build takes all bronze commits since
+then, also those of tables that were set aside, and commits what they change in one step. If two
+builds run at once, the catalog refuses the second. A load that needs several commits notes on all
+but the last that more is to come, and the history is not built from half a load.
+
+**Numbers.** `history/numbers.py` has the daily numbers as SQL. Each query gets the pairs of a day
+and a moment it is known at, so the numbers of a day on every morning since are one query. A day
+is a day in Kyiv; everything is stored in UTC.
+
+## Two clocks
+
+The simulator plays a day in a few seconds and dates its rows with the day it plays. A commit, a
+load and an event's arrival have the real time. "On the evening of the 26th we did not know yet"
+needs both on one scale, so the simulator writes down when it moved its clock
+(`simulation.clock`), and `clock.py` translates. That happens in one place, when a build reads
+bronze: bronze has the times as they were, the history has the shop's. With `--live` nothing is
+translated.
 
 ## What a load promises
 
@@ -126,11 +180,13 @@ that failed and exits with 1. The next load starts where the last good one ended
 - One topic per table with one partition, so the topic's order is the order of the commits. That
   is enough for one shop; a busier table would need the key's order only, and more partitions.
 - The first start copies the tables, then the log is followed. If capture ever starts anew, it
-  copies them again, and a row that has not been heard of since that copy counts as deleted.
+  copies them again, and a row that is not in the copy is gone.
 - Debezium fills the columns of a deleted row that PostgreSQL did not log with zeros and the year
   1970. The lake keeps only the key of a deleted row.
 - After a crash Debezium may send a change again. The copies have the same `_lsn` and count as
   one.
+- A `TRUNCATE` is one entry in the log. It is loaded as one row, and ends the last version of
+  every row of the table.
 - The shop keeps at most 4 GB of its log for a capture that has stopped. After that the slot is
   lost and the tables have to be copied again: losing the lake's place is better than filling the
   shop's disk.
@@ -172,10 +228,11 @@ half way is played again and sends them again, which the loads have to cope with
    stay in the shop go under `not_shared` with the reason.
 3. Run `uv run mlh prepare` for the grants and the publication. For a table under change capture
    run `uv run mlh recapture` too, which adds it to the connector.
-4. `uv run mlh load` creates the Iceberg table. `uv run mlh check` compares it with the shop.
+4. `uv run mlh load` and `uv run mlh build` create the Iceberg tables. `uv run mlh check` compares
+   them with the shop.
 
-A column added to a contract is added to the Iceberg table by the next load, empty in the rows
-that were loaded before.
+A column added to a contract is added to the Iceberg tables by the next load and the next build,
+empty in the rows and versions from before.
 
 ## Adding a source
 
@@ -185,4 +242,5 @@ that were loaded before.
 2. Write what reads it in `sources`, and use `from_records` or `to_contract` from
    `sources/outside.py` to turn text into rows.
 3. Write the load in `loads`. It must find out from the table alone what is left to load.
-4. Wire it into `Lab.load` and `Lab.compare_with_sources`.
+4. Wire it into `Lab.load` and `Lab.compare_with_sources`. The history needs nothing, unless it is
+   a new kind of load.
