@@ -1,0 +1,27 @@
+table = "clicks"
+description = "What visitors do on the site and in the app. An event can arrive twice, days late or damaged"
+load = "events"
+key = "event_id"
+rejected_share_allowed = 0.01
+
+[columns]
+event_id = "text"
+type = "text"
+visitor_id = "text"
+device = "text"
+happened_at = "timestamptz"
+received_at = "timestamptz"
+search = "text null"
+product_id = "bigint null"
+offer_id = "bigint null"
+order_id = "bigint null"
+
+[not_shared]
+ip = "personal data"
+user_agent = "personal data"
+
+[rules]
+"the type is known" = "type IN ('search', 'view_product', 'add_to_cart', 'purchase')"
+"nothing is received before it happens" = "happened_at <= received_at"
+"a purchase has its order" = "type <> 'purchase' OR order_id IS NOT NULL"
+"a look at a product says which" = "type NOT IN ('view_product', 'add_to_cart') OR product_id IS NOT NULL"

@@ -9,7 +9,7 @@ import pytest
 from marketplace_lakehouse.checks.source import compare
 from marketplace_lakehouse.checks.state import latest
 from marketplace_lakehouse.compare import count_versions
-from marketplace_lakehouse.contracts import Load, TableContract
+from marketplace_lakehouse.contracts import Load, TableContract, load_contracts
 from marketplace_lakehouse.contracts.bronze import bronze_schema
 
 NOON = datetime(2026, 9, 23, 12, tzinfo=UTC)
@@ -17,6 +17,7 @@ NOON = datetime(2026, 9, 23, 12, tzinfo=UTC)
 
 def contract(load: Load) -> TableContract:
     return TableContract(
+        source="shop",
         table="offers",
         description="",
         load=load,
@@ -99,6 +100,111 @@ def test_captured_changes_add_up(rows: list[dict[str, Any]], expected: dict[int,
     assert stocks("changes", rows) == expected
 
 
+def latest_of(name: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    agreed = load_contracts()[name]
+    nothing = dict.fromkeys(bronze_schema(agreed).names) | {"_loaded_at": NOON}
+    table = pa.Table.from_pylist([nothing | row for row in rows], bronze_schema(agreed))
+    found: list[dict[str, Any]] = latest(agreed, table).to_pylist()
+    return found
+
+
+def test_an_event_that_came_twice_is_one_event() -> None:
+    def click(event: str | None, partition: int, offset: int) -> dict[str, Any]:
+        reason = None if event else "event_id is missing"
+        return {
+            "event_id": event,
+            "_partition": partition,
+            "_offset": offset,
+            "_arrived_at": NOON,
+            "_rejected": reason,
+        }
+
+    rows = latest_of("clicks", [click("a", 0, 0), click("b", 1, 0), click("a", 0, 1)])
+
+    assert sorted(row["event_id"] for row in rows) == ["a", "b"]
+    assert latest_of("clicks", [click(None, 0, 0)]) == []
+
+
+def test_a_rejected_parcel_does_not_hide_the_one_before() -> None:
+    def parcel(status: str, updated: int, reason: str | None = None) -> dict[str, Any]:
+        return {
+            "tracking_number": "1",
+            "status": status,
+            "updated_at": NOON + timedelta(hours=updated),
+            "_mode": "incremental",
+            "_as_of": NOON + timedelta(hours=updated + 1),
+            "_rejected": reason,
+        }
+
+    rows = [parcel("accepted", 0), parcel("in_transit", 1), parcel("at_branch", 2, "wrong")]
+
+    assert [row["status"] for row in latest_of("parcels", rows)] == ["in_transit"]
+
+
+def line(
+    file: str,
+    number: int,
+    product: int | None,
+    price: int | None,
+    uploaded: int,
+    loaded: int = 0,
+    seller: int = 1,
+) -> dict[str, Any]:
+    return {
+        "seller_id": seller,
+        "list_date": NOON.date(),
+        "product_id": product,
+        "price": price,
+        "_file": file,
+        "_uploaded_at": NOON + timedelta(seconds=uploaded),
+        "_etag": f"{uploaded}/{loaded}",
+        "_line": number,
+        "_loaded_at": NOON + timedelta(minutes=loaded),
+        "_rejected": None if price else "price is missing",
+    }
+
+
+@pytest.mark.parametrize(
+    ("rows", "expected"),
+    [
+        pytest.param([line("a", 2, 1, 5, 0), line("a", 3, 2, 6, 0)], {1: 5, 2: 6}, id="one list"),
+        pytest.param([line("a", 2, 1, 5, 0), line("a", 3, 1, 6, 0)], {1: 6}, id="listed twice"),
+        pytest.param(
+            [line("a", 2, 1, 5, 0), line("a", 3, 2, 5, 0), line("b", 2, 1, 7, 9)],
+            {1: 7},
+            id="a new list replaces the whole old one",
+        ),
+        pytest.param(
+            [line("a", 2, 1, 5, 9), line("b", 2, 1, 7, 0)], {1: 5}, id="the last one uploaded"
+        ),
+        pytest.param(
+            [line("b", 2, 1, 7, 0), line("a", 2, 1, 5, 0)],
+            {1: 7},
+            id="within a second the later name",
+        ),
+        pytest.param(
+            [line("a", 2, 1, 5, 0, loaded=1), line("a", 2, 1, 7, 0, loaded=0)],
+            {1: 5},
+            id="replaced within a second",
+        ),
+        pytest.param(
+            [line("a", 2, 1, 5, 0), line("a", 0, None, None, 9)],
+            {1: 5},
+            id="an unreadable list does not count",
+        ),
+        pytest.param(
+            [line("a", 2, 1, 5, 0), line("a", 2, 2, 6, 9, seller=2)],
+            {1: 5, 2: 6},
+            id="two sellers",
+        ),
+    ],
+)
+def test_the_last_list_of_a_seller_counts(
+    rows: list[dict[str, Any]], expected: dict[int, int]
+) -> None:
+    assert {row["product_id"]: row["price"] for row in latest_of("price_lists", rows)} == expected
+
+
 def test_a_repeated_change_is_one_version() -> None:
     agreed = contract("changes")
     rows = [
@@ -124,7 +230,7 @@ def test_every_kind_of_difference_is_counted() -> None:
 
     result = compare(
         agreed,
-        in_shop=table({1: 5, 2: 7, 3: None, 4: 1}),
+        at_source=table({1: 5, 2: 7, 3: None, 4: 1}),
         in_lake=table({1: 5, 2: 8, 3: None, 5: 1, 6: 1}),
     )
 

@@ -23,6 +23,7 @@ _OWNER: Role = "shop_owner"
 _APP: Role = "shop_app"
 _READER: Role = "lake_reader"
 _CDC: Role = "lake_cdc"
+_CARRIER: Role = "carrier_api"
 
 
 def _columns(contract: TableContract) -> sql.Composed:
@@ -59,7 +60,7 @@ def drop_shop(settings: Settings) -> None:
 
 
 def _create_roles(connection: psycopg.Connection, settings: Settings) -> None:
-    attributes = {_OWNER: "", _APP: "", _READER: "", _CDC: " REPLICATION"}
+    attributes = {_OWNER: "", _APP: "", _READER: "", _CDC: " REPLICATION", _CARRIER: ""}
     known = {name for (name,) in connection.execute("SELECT rolname FROM pg_roles")}
     for role, extra in attributes.items():
         if role not in known:
@@ -76,16 +77,17 @@ def _create_roles(connection: psycopg.Connection, settings: Settings) -> None:
 
 
 def _create_database(connection: psycopg.Connection, name: str) -> None:
-    if connection.execute("SELECT 1 FROM pg_database WHERE datname = %s", [name]).fetchone():
-        return
-    connection.execute(sql.SQL("CREATE DATABASE {} OWNER shop_owner").format(sql.Identifier(name)))
+    if not connection.execute("SELECT 1 FROM pg_database WHERE datname = %s", [name]).fetchone():
+        connection.execute(
+            sql.SQL("CREATE DATABASE {} OWNER shop_owner").format(sql.Identifier(name))
+        )
     connection.execute(
         sql.SQL("REVOKE CONNECT, TEMPORARY ON DATABASE {} FROM PUBLIC").format(sql.Identifier(name))
     )
     connection.execute(
         sql.SQL(
             "GRANT CONNECT, TEMPORARY ON DATABASE {} TO shop_app;"
-            "GRANT CONNECT ON DATABASE {} TO lake_reader, lake_cdc"
+            "GRANT CONNECT ON DATABASE {} TO lake_reader, lake_cdc, carrier_api"
         ).format(sql.Identifier(name), sql.Identifier(name))
     )
 
@@ -109,6 +111,9 @@ def _grant(connection: psycopg.Connection, contracts: list[TableContract]) -> No
         "GRANT USAGE, UPDATE ON ALL SEQUENCES IN SCHEMA public TO shop_app;"
         "GRANT USAGE ON SCHEMA simulation TO shop_app;"
         "GRANT SELECT, INSERT, UPDATE ON simulation.progress TO shop_app;"
+        "GRANT USAGE ON SCHEMA carrier TO shop_app, carrier_api;"
+        "GRANT SELECT, INSERT, UPDATE ON carrier.parcels TO shop_app;"
+        "GRANT SELECT ON carrier.parcels TO carrier_api;"
         "REVOKE ALL ON ALL TABLES IN SCHEMA public FROM lake_reader, lake_cdc"
     )
     for contract in contracts:

@@ -1,0 +1,20 @@
+table = "price_lists"
+description = "The prices and stock sellers send as files, one row per line. The last readable file for a day counts"
+load = "files"
+key = "product_id"
+rejected_share_allowed = 0.05
+
+[columns]
+seller_id = "bigint"
+list_date = "date"
+product_id = "bigint"
+price = "numeric(12,2)"
+old_price = "numeric(12,2) null"
+stock = "integer"
+
+[not_shared]
+name = "the catalogue has its own"
+
+[rules]
+"the price is positive" = "price > 0"
+"the stock is not negative" = "stock >= 0"

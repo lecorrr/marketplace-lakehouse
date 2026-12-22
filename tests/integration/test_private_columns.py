@@ -6,6 +6,7 @@ from datetime import date
 
 import pytest
 
+from marketplace_lakehouse.checks.source import compare_with_shop
 from marketplace_lakehouse.lab import Lab
 from marketplace_lakehouse.shop.profiles import PROFILES
 
@@ -25,4 +26,6 @@ def test_customers_are_captured_without_their_names(lab: Lab) -> None:
     (loaded,) = lab.load_captured()
 
     assert loaded.rows > PROFILES["tiny"].customers
-    assert all(table.equal for table in lab.compare_with_shop())
+    assert all(
+        table.equal for table in compare_with_shop(lab.shop, lab.catalog, lab.contracts.values())
+    )

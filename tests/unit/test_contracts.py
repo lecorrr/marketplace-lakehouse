@@ -1,8 +1,11 @@
+import re
+from collections import Counter
+
 import pyarrow as pa
 import pytest
 
 from marketplace_lakehouse.checks.contracts import ContractReport, compare_columns
-from marketplace_lakehouse.contracts import load_contracts
+from marketplace_lakehouse.contracts import Column, load_contracts
 from marketplace_lakehouse.contracts.model import parse_contract
 from marketplace_lakehouse.errors import ContractError
 
@@ -25,8 +28,10 @@ note = "personal data"
 def test_every_contract_file_is_valid() -> None:
     contracts = load_contracts()
 
-    assert len(contracts) == 10
+    by_source = Counter(contract.source for contract in contracts.values())
+    assert by_source == {"shop": 10, "storefront": 1, "carrier": 1, "sellers": 1}
     assert contracts["customers"].not_shared.keys() == {"full_name", "phone"}
+    assert contracts["clicks"].not_shared.keys() == {"ip", "user_agent"}
 
 
 def test_types_are_exact() -> None:
@@ -55,6 +60,39 @@ def test_types_are_exact() -> None:
 def test_a_wrong_contract_is_refused(find: str, replace: str, message: str) -> None:
     with pytest.raises(ContractError, match=message):
         parse_contract(GOOD.replace(find, replace, 1), "offers.toml")
+
+
+def test_a_load_suits_its_source() -> None:
+    with pytest.raises(ContractError, match="load is 'changes', which there is not for the car"):
+        parse_contract(GOOD, "offers.toml", "carrier")
+
+
+def test_the_shop_cannot_send_wrong_rows() -> None:
+    with pytest.raises(ContractError, match="the shop's own database are never rejected"):
+        parse_contract(GOOD + '[rules]\n"it costs something" = "price > 0"', "offers.toml")
+
+
+@pytest.mark.parametrize(
+    ("type_", "good", "bad"),
+    [
+        ("bigint", ["0", "-7", "9" * 18], ["", "1.0", "1e3", " 1", "+1", "9" * 19, "N/A"]),
+        ("integer", ["0", "-7", "999999999"], ["1234567890", "0x1f"]),
+        ("numeric(12,2)", ["0", "-1.5", "1234567890.12"], ["1.234", "1,5", ".5", "12345678901"]),
+        ("boolean", ["true", "false"], ["True", "1", "yes"]),
+        ("date", ["2026-09-23"], ["23.09.2026", "2026-9-23"]),
+        (
+            "timestamptz",
+            ["2026-09-23T10:00:00Z", "2026-09-23T10:00:00.123456+03:00"],
+            ["2026-09-23T10:00:00", "2026-09-23 10:00:00Z", "2026-09-23T10:00:00.1234567Z"],
+        ),
+        ("text", ["", "a\nb"], ["\x00"]),
+    ],
+)
+def test_text_looks_like_its_type_or_not(type_: str, good: list[str], bad: list[str]) -> None:
+    form = re.compile(Column.parse("value", type_).text_form)
+
+    assert [text for text in good if not form.fullmatch(text)] == []
+    assert [text for text in bad if form.fullmatch(text)] == []
 
 
 FOUND = {

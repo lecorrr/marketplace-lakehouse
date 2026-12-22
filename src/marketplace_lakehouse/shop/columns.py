@@ -6,7 +6,7 @@ types without passing through a float.
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
@@ -34,6 +34,23 @@ def micros(moment: datetime) -> int:
 def start_of_day(day: date) -> datetime:
     """Midnight in Kyiv, where the shop's business day begins."""
     return datetime(day.year, day.month, day.day, tzinfo=KYIV)
+
+
+def day_of(at: Ints) -> Ints:
+    """The day in Kyiv, as date.toordinal() counts them, of moments near one another."""
+    if not len(at):
+        return at
+    first = (_EPOCH + timedelta(microseconds=int(at.min()))).astimezone(KYIV).date()
+    last = (_EPOCH + timedelta(microseconds=int(at.max()))).astimezone(KYIV).date()
+    days = range(first.toordinal(), last.toordinal() + 1)
+    begins = np.array([micros(start_of_day(date.fromordinal(day))) for day in days])
+    return first.toordinal() + np.searchsorted(begins, at, side="right") - 1
+
+
+def shopping_times(rng: np.random.Generator, count: int, start: int, end: int) -> Ints:
+    """Moments of a shopping day. It ends 45 minutes early: the clean-up runs after it."""
+    length = end - start - 45 * MINUTE
+    return start + (rng.beta(2.2, 1.6, size=count) * length).astype(np.int64)
 
 
 def hryvnias(kopecks: int) -> Decimal:

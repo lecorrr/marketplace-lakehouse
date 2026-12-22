@@ -5,12 +5,12 @@ from __future__ import annotations
 from typing import Literal
 
 from psycopg.conninfo import make_conninfo
-from pydantic import SecretStr, ValidationError
+from pydantic import Field, SecretStr, ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from marketplace_lakehouse.errors import ConfigError
 
-Role = Literal["postgres", "shop_owner", "shop_app", "lake_reader", "lake_cdc"]
+Role = Literal["postgres", "shop_owner", "shop_app", "lake_reader", "lake_cdc", "carrier_api"]
 
 
 class Settings(BaseSettings):
@@ -49,6 +49,25 @@ class Settings(BaseSettings):
     connect_shop_host: str = "shop-db"
     connect_shop_port: int = 5432
 
+    # The delivery company's API. The key is ours; the password is what its service, which this
+    # project only imitates, reads its own records with.
+    carrier_url: str = "http://127.0.0.1:58090"
+    carrier_api_key: SecretStr
+    carrier_db_password: SecretStr
+    # With the waits in between, six take half a minute.
+    carrier_attempts: int = Field(default=6, ge=1)
+
+    # Where sellers put their price lists: a bucket of its own in the same store.
+    inbox_bucket: str = "inbox"
+
+    @property
+    def clicks_topic(self) -> str:
+        return f"{self.shop_database}.clicks"
+
+    def changes_topic(self, table: str) -> str:
+        """Where Debezium puts what it captures of a table."""
+        return f"{self.shop_database}.public.{table}"
+
     def shop_conninfo(self, role: Role, database: str | None = None) -> str:
         """A libpq connection string for psycopg."""
         return make_conninfo(
@@ -68,6 +87,7 @@ class Settings(BaseSettings):
             "shop_app": self.shop_app_password,
             "lake_reader": self.lake_reader_password,
             "lake_cdc": self.lake_cdc_password,
+            "carrier_api": self.carrier_db_password,
         }[role].get_secret_value()
 
 

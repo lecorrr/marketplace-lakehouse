@@ -21,3 +21,9 @@ updates:
       interval: weekly
     cooldown:
       default-days: 7
+  - package-ecosystem: docker
+    directory: /services/carrier
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7

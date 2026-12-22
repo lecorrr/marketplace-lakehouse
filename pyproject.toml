@@ -1,7 +1,7 @@
 [project]
 name = "marketplace-lakehouse"
-version = "0.1.0"
-description = "Data platform for an online marketplace: full, incremental and change-data-capture loads from PostgreSQL into Apache Iceberg on S3"
+version = "0.2.0"
+description = "Data platform for an online marketplace: PostgreSQL, Kafka events, a partner's API and files loaded into Apache Iceberg on S3"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -10,10 +10,13 @@ dependencies = [
     "adbc-driver-manager>=1.13",
     "adbc-driver-postgresql>=1.13",
     "alembic>=1.18",
+    "boto3>=1.42",
     "confluent-kafka>=2.16",
+    "defusedxml>=0.7.1",
     "duckdb>=2.0.1,<3",
     "httpx>=0.28",
     "numpy>=2.5",
+    "openpyxl>=3.1.5",
     "psycopg[binary]>=3.3",
     "pyarrow>=27",
     "pydantic>=2.12",
@@ -27,16 +30,25 @@ mlh = "marketplace_lakehouse.cli:main"
 
 [dependency-groups]
 dev = [
+    "carrier-api",
     "coverage[toml]>=7.12",
     "hypothesis>=6.150",
     "import-linter>=2.9",
     "mypy>=2.0",
     "pytest>=9.0",
     "ruff>=0.15",
+    "types-boto3-lite[s3]>=1.42",
+    "types-openpyxl>=3.1.5",
 ]
 
+[tool.uv.workspace]
+members = ["services/*"]
+
+[tool.uv.sources]
+carrier-api = { workspace = true }
+
 [build-system]
-requires = ["uv_build>=0.11,<0.12"]
+requires = ["uv_build>=0.11,<0.15"]
 build-backend = "uv_build"
 
 [tool.ruff]
@@ -61,8 +73,8 @@ max-args = 8
 [tool.mypy]
 strict = true
 plugins = ["pydantic.mypy"]
-files = ["src", "tests"]
-mypy_path = ["src", "tests"]
+files = ["src", "services", "tests"]
+mypy_path = ["src", "services/carrier/src", "tests"]
 explicit_package_bases = true
 
 [[tool.mypy.overrides]]
@@ -92,17 +104,17 @@ filterwarnings = ["error"]
 
 [tool.coverage.run]
 branch = true
-source = ["marketplace_lakehouse"]
+source = ["marketplace_lakehouse", "carrier_api"]
 omit = ["*/shop/migrations/*"]
 
 [tool.coverage.report]
 show_missing = true
 skip_covered = true
 exclude_also = ["if TYPE_CHECKING:"]
-fail_under = 93
+fail_under = 95
 
 [tool.importlinter]
-root_package = "marketplace_lakehouse"
+root_packages = ["marketplace_lakehouse", "carrier_api"]
 include_external_packages = true
 
 [[tool.importlinter.contracts]]
@@ -120,16 +132,27 @@ layers = [
 ]
 
 [[tool.importlinter.contracts]]
-name = "The market and the event parser touch no database, network or clock of their own"
+name = "The platform and the delivery company's API share nothing but the network between them"
+type = "independence"
+modules = ["marketplace_lakehouse", "carrier_api"]
+
+[[tool.importlinter.contracts]]
+name = "The market and what turns data into rows touch no database, store or network"
 type = "forbidden"
 source_modules = [
     "marketplace_lakehouse.contracts",
+    "marketplace_lakehouse.shop.clicks",
     "marketplace_lakehouse.shop.market",
+    "marketplace_lakehouse.shop.parcels",
+    "marketplace_lakehouse.shop.price_lists",
     "marketplace_lakehouse.shop.rows",
     "marketplace_lakehouse.shop.state",
     "marketplace_lakehouse.sources.debezium",
+    "marketplace_lakehouse.sources.events",
+    "marketplace_lakehouse.sources.outside",
+    "marketplace_lakehouse.sources.price_files",
 ]
 forbidden_modules = [
-    "adbc_driver_manager", "adbc_driver_postgresql", "confluent_kafka", "duckdb", "httpx",
-    "psycopg", "pyiceberg", "sqlalchemy",
+    "adbc_driver_manager", "adbc_driver_postgresql", "boto3", "botocore", "confluent_kafka",
+    "httpx", "psycopg", "pyiceberg", "sqlalchemy",
 ]

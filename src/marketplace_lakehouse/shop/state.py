@@ -29,6 +29,9 @@ class Offers:
     def __len__(self) -> int:
         return len(self.product)
 
+    def where(self, chosen: Flags | Ints) -> Offers:
+        return Offers(*(getattr(self, column.name)[chosen] for column in fields(self)))
+
 
 @dataclass
 class Orders:

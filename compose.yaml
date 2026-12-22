@@ -199,6 +199,31 @@ services:
       retries: 60
     mem_limit: 1536m
 
+  # The delivery company's API. In real life it is somewhere else and belongs to somebody else.
+  carrier:
+    <<: *service
+    build:
+      context: .
+      dockerfile: services/carrier/Dockerfile
+    image: marketplace-lakehouse/carrier-api:1.0.0
+    environment:
+      CARRIER_API_KEY: ${MLH_CARRIER_API_KEY:?run make env}
+      CARRIER_DB_HOST: shop-db
+      CARRIER_DB_PASSWORD: ${MLH_CARRIER_DB_PASSWORD:?run make env}
+    ports: ["127.0.0.1:58090:8000"]
+    depends_on:
+      shop-db:
+        condition: service_healthy
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: [ALL]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=2)"]
+      interval: 3s
+      timeout: 5s
+      retries: 40
+    mem_limit: 256m
+
 configs:
   s3-identities:
     content: |

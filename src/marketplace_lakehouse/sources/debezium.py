@@ -14,15 +14,9 @@ import pyarrow.compute as pc
 from marketplace_lakehouse.contracts import Column, TableContract
 from marketplace_lakehouse.contracts.bronze import CHANGE_COLUMNS
 from marketplace_lakehouse.errors import ContractError, SourceError
+from marketplace_lakehouse.sources.messages import Message
 
 _ROW_OPERATIONS = {"r", "c", "u", "d"}
-
-
-@dataclass(frozen=True)
-class Message:
-    offset: int
-    key: bytes | None  # a truncated table has none
-    value: bytes
 
 
 @dataclass(frozen=True)

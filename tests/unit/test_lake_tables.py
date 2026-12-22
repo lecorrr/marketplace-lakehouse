@@ -10,6 +10,7 @@ import pyarrow as pa
 import pytest
 from pyiceberg.catalog import Catalog
 from pyiceberg.catalog.sql import SqlCatalog
+from pyiceberg.expressions import GreaterThanOrEqual
 
 from marketplace_lakehouse.errors import ConcurrentLoadError, LakeError
 from marketplace_lakehouse.lake.tables import LakeTable
@@ -24,6 +25,7 @@ SCHEMA = pa.schema(
     ]
 )
 MIDNIGHT = datetime(2026, 9, 23, 21, tzinfo=UTC)
+PARTITION = "_partition"
 
 Open = Callable[[], LakeTable]
 
@@ -61,6 +63,32 @@ def test_the_position_is_the_largest_value_in_the_rows(open_table: Open) -> None
     assert table.position("_offset") == 14
     # Exact to the microsecond, and not the last row's by accident.
     assert table.position("_as_of") == int(MIDNIGHT.replace(day=24).timestamp()) * 1_000_000
+
+
+def test_every_partition_has_a_position_of_its_own(catalog: Catalog) -> None:
+    schema = SCHEMA.insert(3, pa.field("_partition", pa.int32(), nullable=False))
+
+    def open_partitioned() -> LakeTable:
+        return LakeTable.open(catalog, "bronze.clicks", schema, day_of="_as_of", also_by=PARTITION)
+
+    def of(partitions: list[int], first: int) -> pa.Table:
+        part = rows(first, len(partitions))
+        return part.append_column("_partition", pa.array(partitions, pa.int32()))
+
+    assert open_partitioned().positions("_offset", per=PARTITION) == {}
+    open_partitioned().append([of([0, 0, 2], first=10), of([2, 1], first=5)])
+    open_partitioned().append([of([1], first=99)])
+
+    assert open_partitioned().positions("_offset", per=PARTITION) == {0: 11, 1: 99, 2: 12}
+    assert open_partitioned().position("_offset") == 99
+
+
+def test_rows_are_counted_without_reading_them_all(open_table: Open) -> None:
+    open_table().append([rows(0, 10), rows(10, 5, MIDNIGHT.replace(day=24))])
+
+    later = GreaterThanOrEqual(term="_as_of", value=MIDNIGHT.replace(day=24))
+
+    assert open_table().count(later) == 5
 
 
 def test_only_numbers_and_times_have_a_position(open_table: Open) -> None:

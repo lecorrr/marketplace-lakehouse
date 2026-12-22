@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.2.0 (2026-12-22)
+
+What comes from outside the shop: clicks, parcels and price lists.
+
+- Click events from a Kafka topic with six partitions. Each partition has a position of its own in
+  the lake, an event that arrives twice counts once, and one that arrives days late counts on the
+  day it happened.
+- Parcels from a delivery company's API, a small service of its own in `services/carrier` that
+  asks to slow down, fails now and then and hears of some updates hours late.
+- The sellers' price lists from a bucket: CSV in two encodings and two dialects, and Excel. The
+  last readable list of a seller for a day counts, whatever was sent before it.
+- Contracts can have rules. A row from outside that does not fit is kept with the reason.
+  `mlh check rejected` fails when there are too many, and `mlh rejected` says which file and line
+  they are from.
+- `mlh load` goes on when a source fails, names it and exits with 1. It can load one source alone.
+- `mlh set-aside` lets the next load begin a table again and keeps what it had under another name.
+- The simulator plays visitors, the delivery company and the sellers, and `mlh check truth`
+  compares their numbers too: 108 in the demo instead of 38.
+- `make env` adds missing settings to an existing `.env` instead of refusing.
+- Reading a topic no longer waits half a second at the end of each partition.
+
+A shop opened by 0.1.0 has to start over: `uv run mlh reset --yes`, or `make demo`.
+
 ## 0.1.0 (2026-12-22)
 
 The marketplace, and its database in the lake.

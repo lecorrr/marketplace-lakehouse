@@ -67,7 +67,8 @@ jobs:
           version: ${{ env.UV_VERSION }}
       - name: Audit the runtime dependencies
         run: |
-          uv export --locked --no-default-groups --no-emit-project --format requirements-txt \
+          uv export --locked --all-packages --no-default-groups --no-emit-workspace \
+            --format requirements-txt \
             --output-file "$RUNNER_TEMP/requirements.txt"
           uvx --from pip-audit==2.10.1 pip-audit --disable-pip --progress-spinner off \
             --requirement "$RUNNER_TEMP/requirements.txt"

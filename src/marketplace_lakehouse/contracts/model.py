@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from functools import cached_property
 from importlib import resources
 from importlib.resources.abc import Traversable
-from typing import Literal, Self
+from typing import Literal, Self, get_args
 
 import pyarrow as pa
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
@@ -17,8 +17,18 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from marketplace_lakehouse.errors import ContractError
 
 # full: the whole table every time. incremental: the rows changed since the last load.
-# changes: every change, from the database's log.
-Load = Literal["full", "incremental", "changes"]
+# changes: every change, from the database's log. events: a stream that is only ever added to.
+# files: whatever has been put into the inbox.
+Load = Literal["full", "incremental", "changes", "events", "files"]
+# Whose data it is. Each has a folder of contracts.
+Source = Literal["shop", "storefront", "carrier", "sellers"]
+SOURCES: tuple[Source, ...] = get_args(Source)
+_LOADS: dict[Source, tuple[Load, ...]] = {
+    "shop": ("full", "incremental", "changes"),
+    "storefront": ("events",),
+    "carrier": ("incremental",),
+    "sellers": ("files",),
+}
 
 _NAME = re.compile(r"^[a-z][a-z0-9_]*$")
 _NUMERIC = re.compile(r"^numeric\((\d+),(\d+)\)$")
@@ -29,6 +39,14 @@ _ARROW_TYPES = {
     "boolean": pa.bool_(),
     "date": pa.date32(),
     "timestamptz": pa.timestamp("us", tz="UTC"),
+}
+_TEXT_FORMS = {
+    "bigint": r"-?\d{1,18}",
+    "integer": r"-?\d{1,9}",
+    "text": r"[^\x00]*",
+    "boolean": r"true|false",
+    "date": r"\d{4}-\d\d-\d\d",
+    "timestamptz": r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,6})?(Z|[+-]\d\d:\d\d)",
 }
 
 
@@ -52,6 +70,17 @@ class Column:
         return _ARROW_TYPES[self.type]
 
     @property
+    def text_form(self) -> str:
+        """What a value looks like when it arrives as text, as a regular expression.
+
+        Stricter than a cast, which would round 12.5 to an integer and take a time without a zone.
+        """
+        if numeric := _NUMERIC.match(self.type):
+            whole, decimals = int(numeric[1]) - int(numeric[2]), int(numeric[2])
+            return rf"-?\d{{1,{whole}}}(\.\d{{1,{decimals}}})?"
+        return _TEXT_FORMS[self.type]
+
+    @property
     def postgres(self) -> str:
         """The type as PostgreSQL's format_type() prints it."""
         return "timestamp with time zone" if self.type == "timestamptz" else self.type
@@ -60,13 +89,23 @@ class Column:
 class TableContract(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
+    source: Source
     table: str
     description: str
     load: Load
     key: str = "id"
     changed_at: str = "updated_at"
+    # How long after its changed_at a row can still turn up. A database can be asked what is on its
+    # way, a partner's API cannot.
+    late_by_hours: int = Field(default=0, ge=0)
     declared: dict[str, str] = Field(alias="columns", min_length=1)
     not_shared: dict[str, str] = Field(default_factory=dict)
+    # What must hold for a row, as SQL over its columns. A row that breaks a rule is rejected; one
+    # for which a rule is null is not, as with a database's CHECK. Only for data from outside: the
+    # shop's own database has its constraints.
+    rules: dict[str, str] = Field(default_factory=dict)
+    # A larger share of rejected rows means that something is wrong with the source.
+    rejected_share_allowed: float = Field(default=0.0, ge=0.0, lt=1.0)
 
     @field_validator("table")
     @classmethod
@@ -86,12 +125,28 @@ class TableContract(BaseModel):
 
     @model_validator(mode="after")
     def _roles_point_at_shared_columns(self) -> Self:
-        for role, name in (("key", self.key), ("changed_at", self.changed_at)):
+        roles = [("key", self.key)]
+        if self.load in ("full", "incremental", "changes"):
+            roles.append(("changed_at", self.changed_at))
+        for role, name in roles:
             if name not in self.declared:
                 raise ValueError(f"{role} is {name!r}, which is not one of the columns")
         if both := self.declared.keys() & self.not_shared.keys():
             raise ValueError(f"both shared and not shared: {', '.join(sorted(both))}")
         return self
+
+    @model_validator(mode="after")
+    def _load_and_rules_suit_the_source(self) -> Self:
+        if self.load not in _LOADS[self.source]:
+            raise ValueError(f"load is {self.load!r}, which there is not for the {self.source}")
+        if self.source == "shop" and (self.rules or self.rejected_share_allowed):
+            raise ValueError("rows of the shop's own database are never rejected")
+        return self
+
+    @property
+    def can_reject(self) -> bool:
+        """Whoever sends the data can send anything, so a row may not fit the contract."""
+        return self.source != "shop"
 
     @cached_property
     def columns(self) -> tuple[Column, ...]:
@@ -106,9 +161,9 @@ class TableContract(BaseModel):
         return pa.schema([(column.name, column.arrow) for column in self.columns])
 
 
-def parse_contract(text: str, name: str) -> TableContract:
+def parse_contract(text: str, name: str, source: Source = "shop") -> TableContract:
     try:
-        contract = TableContract.model_validate(tomllib.loads(text))
+        contract = TableContract.model_validate(tomllib.loads(text) | {"source": source})
     except (tomllib.TOMLDecodeError, ValidationError) as error:
         raise ContractError(f"contract {name}: {error}") from error
     if contract.table != name.removesuffix(".toml"):
@@ -116,12 +171,16 @@ def parse_contract(text: str, name: str) -> TableContract:
     return contract
 
 
-def _shop_files() -> Iterable[Traversable]:
-    folder = resources.files("marketplace_lakehouse.contracts") / "shop"
+def _files(source: Source) -> Iterable[Traversable]:
+    folder = resources.files("marketplace_lakehouse.contracts") / source
     return sorted((f for f in folder.iterdir() if f.name.endswith(".toml")), key=lambda f: f.name)
 
 
 def load_contracts() -> dict[str, TableContract]:
-    """Every contract by table name, in alphabetical order."""
-    contracts = [parse_contract(file.read_text("utf-8"), file.name) for file in _shop_files()]
+    """Every contract by table name: the shop's tables first, each source in alphabetical order."""
+    contracts = [
+        parse_contract(file.read_text("utf-8"), file.name, source)
+        for source in SOURCES
+        for file in _files(source)
+    ]
     return {contract.table: contract for contract in contracts}

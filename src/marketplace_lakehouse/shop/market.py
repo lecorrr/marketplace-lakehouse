@@ -8,14 +8,15 @@ lake reports can be checked against it.
 from __future__ import annotations
 
 from dataclasses import dataclass, field, fields
-from datetime import date, datetime, timedelta
-from decimal import Decimal
+from datetime import date, timedelta
 
 import numpy as np
 import pyarrow as pa
+import pyarrow.compute as pc
 
 from marketplace_lakehouse.shop import catalogue as names
 from marketplace_lakehouse.shop import rows
+from marketplace_lakehouse.shop.clicks import Storefront
 from marketplace_lakehouse.shop.columns import (
     DAY,
     HOUR,
@@ -25,8 +26,12 @@ from marketplace_lakehouse.shop.columns import (
     Ints,
     hryvnias,
     micros,
+    shopping_times,
     start_of_day,
 )
+from marketplace_lakehouse.shop.day import Change, Day, Outside, Truth
+from marketplace_lakehouse.shop.parcels import COMPANY, Carrier
+from marketplace_lakehouse.shop.price_lists import PriceLists
 from marketplace_lakehouse.shop.profiles import Profile
 from marketplace_lakehouse.shop.state import (
     Bought,
@@ -56,49 +61,15 @@ RETURNED = 0.04
 WEEKDAY_ORDERS = (1.05, 1.0, 1.0, 1.0, 1.1, 0.95, 0.9)
 
 
-@dataclass(frozen=True)
-class Change:
-    """Updates to rows of one table. Every row carries its id and the columns that change."""
-
-    table: str
-    rows: pa.Table
-
-
-@dataclass(frozen=True)
-class Truth:
-    """What the shop really did on a day, counted from the simulator's own arrays."""
-
-    day: date
-    orders_placed: int
-    orders_cancelled: int
-    items_sold: int
-    turnover: Decimal
-    refunds: Decimal
-    # At the end of the day:
-    offers: int
-    offers_on_sale: int
-    price_total: Decimal
-    # Every state an offer has been in since the shop opened, purged offers included.
-    offer_versions: int
-
-
-@dataclass(frozen=True)
-class Day:
-    day: date
-    ends_at: datetime
-    # New rows by table, parents before children; then updates, in the order each row had them.
-    added: dict[str, pa.Table]
-    changes: list[Change]
-    purged_offers: pa.Table
-    truth: Truth
-
-
 @dataclass
 class Market:
     profile: Profile
     seed: int
     start: date
+    # Without the clicks, parcels and price lists a day is played in half the time.
+    with_outside: bool = True
     day_number: int = field(default=0, init=False)
+    truths: list[Truth] = field(default_factory=list, init=False)
 
     def __post_init__(self) -> None:
         rng = self._rng(0, 1)
@@ -120,6 +91,9 @@ class Market:
         self._returns = 0
         self._commission_rates = len(names.CATEGORIES)
         self._offer_versions = size.offers
+        self.storefront = Storefront(size.customers, size.orders_per_day)
+        self.carrier = Carrier()
+        self.price_lists = PriceLists(self._categories)
 
     def _rng(self, *stream: int) -> np.random.Generator:
         return np.random.default_rng([self.seed, *stream])
@@ -208,7 +182,7 @@ class Market:
         seller_changes = self._sellers_change_offers(rng, start, end, sales)
         offer_changes, unit_price = self._apply_to_offers(sales, seller_changes)
         bought = self._place_orders(rng, sales, unit_price)
-        new_customers = self._shopping_times(
+        new_customers = shopping_times(
             rng, int(rng.poisson(self.profile.orders_per_day * 0.3)), start, end
         )
         customers = rows.customers(rng, self._customers + 1, np.sort(new_customers))
@@ -229,31 +203,68 @@ class Market:
             **self._new_commission_rates(day, start),
         }
         offers = self._offers
+        truth = Truth(
+            day=day,
+            orders_placed=bought.orders.num_rows,
+            orders_cancelled=len(within(self._orders.cancelled_at, start, end)),
+            items_sold=bought.quantity,
+            turnover=hryvnias(bought.turnover),
+            refunds=hryvnias(refunds),
+            offers=int(offers.alive.sum()),
+            offers_on_sale=int((offers.alive & (offers.status == ACTIVE)).sum()),
+            price_total=hryvnias(int(offers.price[offers.alive].sum())),
+            offer_versions=self._offer_versions,
+        )
+        self.truths.append(truth)
         return Day(
             day=day,
             ends_at=ends_at,
             added=added,
             changes=[*offer_changes, *order_changes, parcel_changes],
             purged_offers=purged,
-            truth=Truth(
-                day=day,
-                orders_placed=bought.orders.num_rows,
-                orders_cancelled=len(within(self._orders.cancelled_at, start, end)),
-                items_sold=bought.quantity,
-                turnover=hryvnias(bought.turnover),
-                refunds=hryvnias(refunds),
-                offers=int(offers.alive.sum()),
-                offers_on_sale=int((offers.alive & (offers.status == ACTIVE)).sum()),
-                price_total=hryvnias(int(offers.price[offers.alive].sum())),
-                offer_versions=self._offer_versions,
-            ),
+            truth=truth,
+            outside=self._outside(day, start, end, bought, parcels) if self.with_outside else None,
         )
 
-    @staticmethod
-    def _shopping_times(rng: np.random.Generator, count: int, start: int, end: int) -> Ints:
-        """Moments of a shopping day. It ends 45 minutes early: the clean-up runs after it."""
-        length = end - start - 45 * MINUTE
-        return start + (rng.beta(2.2, 1.6, size=count) * length).astype(np.int64)
+    def _outside(
+        self, day: date, start: int, end: int, bought: Bought, parcels: pa.Table
+    ) -> Outside:
+        """Has random numbers of its own, so that the shop is the same with it and without."""
+        offers = self._offers
+        looked_at = np.flatnonzero(offers.alive & (offers.status == ACTIVE))
+        clicks, broken = self.storefront.next_day(
+            self._rng(self.day_number, 1),
+            start,
+            end,
+            orders=bought.orders,
+            items=bought.items,
+            on_sale=pa.table(
+                {
+                    "product_id": offers.product[looked_at],
+                    "offer_id": looked_at + 1,
+                    "weight": np.exp(offers.popularity[looked_at]),
+                }
+            ),
+        )
+        theirs = parcels.filter(pc.equal(parcels["carrier"], COMPANY))
+        ids = theirs["id"].to_numpy()
+        new, changed = self.carrier.next_day(
+            self._rng(self.day_number, 2),
+            start,
+            end,
+            sent=pa.table(
+                {
+                    "id": ids,
+                    "tracking_number": theirs["tracking_number"],
+                    "sent_at": theirs["created_at"].cast(pa.int64()),
+                    "delivered_at": self._parcels.delivered_at[ids - 1],
+                }
+            ),
+        )
+        lists = self.price_lists.next_day(
+            self._rng(self.day_number, 3), day, self.day_number, offers
+        )
+        return Outside(clicks, broken, new, changed, lists)
 
     def _sell(self, rng: np.random.Generator, day: date, start: int, end: int) -> Sales:
         offers = self._offers
@@ -271,7 +282,7 @@ class Market:
         # The largest of (log weight + Gumbel noise) are a weighted sample without repeats.
         luck = offers.popularity[for_sale] + rng.gumbel(size=len(for_sale))
         picked = rng.permutation(for_sale[np.argsort(-luck)[:wanted]])
-        placed = np.sort(self._shopping_times(rng, len(baskets), start, end))
+        placed = np.sort(shopping_times(rng, len(baskets), start, end))
         basket_of = np.repeat(np.arange(len(baskets)), baskets)
 
         count = len(offers)
@@ -307,7 +318,7 @@ class Market:
 
         at = np.full(count, NEVER)
         changed = np.flatnonzero(taken_down | switched | repriced | restocked)
-        at[changed] = self._shopping_times(rng, len(changed), start, end)
+        at[changed] = shopping_times(rng, len(changed), start, end)
         delivered = np.where(restocked, rng.integers(5, 40, size=count), 0)
         return SellerChanges(at, price, old_price, delivered, status)
 
@@ -499,7 +510,7 @@ class Market:
         count = int(rng.poisson(len(alive) * TAKEN_DOWN))
         self._offers = join(offers, self._new_offers(rng, count, taken=alive))
         self._offer_versions += count
-        return self._offer_rows(first, np.sort(self._shopping_times(rng, count, start, end)))
+        return self._offer_rows(first, np.sort(shopping_times(rng, count, start, end)))
 
     def _purge_removed_offers(self) -> pa.Table:
         """The nightly clean-up: offers taken down today leave no row behind."""

@@ -7,7 +7,7 @@ unexport PYTHONPATH
 
 help:
 	@echo "install      install the dependencies from uv.lock"
-	@echo "env          write .env with generated passwords"
+	@echo "env          write .env with generated passwords, or add what is missing in it"
 	@echo "up           start the services and wait until they are healthy"
 	@echo "down         stop the services (the data is kept)"
 	@echo "clean        stop the services and delete their data"
@@ -21,15 +21,10 @@ install:
 	uv sync --locked
 
 env:
-	@test ! -e .env || { echo ".env exists; move it away to generate a new one"; exit 1; }
-	@umask 077 && while IFS= read -r line; do case "$$line" in \
-		*=) echo "$$line$$(openssl rand -hex 24)" ;; \
-		*) echo "$$line" ;; \
-	esac; done < .env.example > .env
-	@echo "Wrote .env with new passwords."
+	@./scripts/add-missing-settings.sh .env.example .env
 
 up:
-	docker compose up --detach --wait
+	docker compose up --detach --wait --build
 
 down:
 	docker compose down

@@ -1,0 +1,15 @@
+[project]
+name = "carrier-api"
+version = "1.0.0"
+description = "A delivery company's API for its parcels, standing in for a partner's service"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "fastapi>=0.140",
+    "psycopg[binary]>=3.3",
+    "pydantic-settings>=2.12",
+    "uvicorn>=0.45",
+]
+
+[build-system]
+requires = ["uv_build>=0.11,<0.15"]
+build-backend = "uv_build"

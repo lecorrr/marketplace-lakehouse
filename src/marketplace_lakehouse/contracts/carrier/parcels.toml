@@ -1,0 +1,24 @@
+table = "parcels"
+description = "Parcels as the delivery company sees them: where they are and what they cost"
+load = "incremental"
+key = "tracking_number"
+# The company's promise: an update can be asked for at most this long after its updated_at.
+late_by_hours = 6
+
+[columns]
+tracking_number = "text"
+status = "text"
+weight_g = "integer"
+cost = "numeric(12,2)"
+accepted_at = "timestamptz"
+delivered_at = "timestamptz null"
+updated_at = "timestamptz"
+
+[not_shared]
+recipient_name = "personal data"
+recipient_phone = "personal data"
+
+[rules]
+"the status is known" = "status IN ('accepted', 'in_transit', 'at_branch', 'delivered')"
+"a delivered parcel has a time" = "(status = 'delivered') = (delivered_at IS NOT NULL)"
+"the cost is positive" = "cost > 0"

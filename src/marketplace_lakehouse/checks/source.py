@@ -21,11 +21,12 @@ from marketplace_lakehouse.sources.postgres import ShopReader
 @dataclass(frozen=True)
 class Comparison:
     table: str
-    in_shop: int
+    at_source: int
     in_lake: int
-    missing: int  # in the shop only
-    left_over: int  # in the lake only: deleted in the shop, and the lake does not know
-    different: int  # in both, but not equal
+    missing: int  # at the source only
+    left_over: int  # in the lake only: deleted at the source, and the lake does not know; or twice
+    different: int = 0  # in both, but not equal
+    unit: str = "rows"
 
     @property
     def equal(self) -> bool:
@@ -45,22 +46,24 @@ def compare_with_shop(
             yield compare(contract, in_shop, read_latest(catalog, contract, namespace))
 
 
-def compare(contract: TableContract, in_shop: pa.Table, in_lake: pa.Table) -> Comparison:
+def compare(contract: TableContract, at_source: pa.Table, in_lake: pa.Table) -> Comparison:
     key = contract.key
-    shop, lake = (
-        ", ".join(f"{side}.{name}" for name in contract.column_names) for side in ("shop", "lake")
+    source, lake = (
+        ", ".join(f"{side}.{name}" for name in contract.column_names) for side in ("source", "lake")
     )
     # Column names come from the contract files, which allow only plain lower-case ones.
     query = f"""
         SELECT
             count(*) FILTER (lake.{key} IS NULL),
-            count(*) FILTER (shop.{key} IS NULL),
-            count(*) FILTER (shop.{key} = lake.{key} AND row({shop}) IS DISTINCT FROM row({lake}))
-        FROM shop FULL JOIN lake ON shop.{key} = lake.{key}
+            count(*) FILTER (source.{key} IS NULL),
+            count(*) FILTER (
+                source.{key} = lake.{key} AND row({source}) IS DISTINCT FROM row({lake})
+            )
+        FROM source FULL JOIN lake ON source.{key} = lake.{key}
     """  # noqa: S608
     with duckdb.connect() as connection:
-        connection.register("shop", in_shop)
+        connection.register("source", at_source)
         connection.register("lake", in_lake)
         row = connection.execute(query).fetchone()
     assert row is not None  # noqa: S101  # an aggregate always returns a row
-    return Comparison(contract.table, in_shop.num_rows, in_lake.num_rows, *row)
+    return Comparison(contract.table, at_source.num_rows, in_lake.num_rows, *row)

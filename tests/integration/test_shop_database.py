@@ -27,6 +27,9 @@ INSERT INTO order_items (id, order_id, offer_id, product_id, seller_id, quantity
 INSERT INTO shipments (order_id, seller_id, carrier, tracking_number, status)
     VALUES (1, 1, 'Сокіл', '20450000000001', 'in_transit');
 INSERT INTO returns (order_item_id, quantity, refund_amount, reason) VALUES (1, 1, 9, 'defect');
+INSERT INTO carrier.parcels (id, tracking_number, status, weight_g, cost, recipient_name,
+    recipient_phone, accepted_at, updated_at)
+    VALUES (1, '20450000000001', 'accepted', 500, 55, 'Коваль Олена', '+380001', now(), now());
 """
 
 
@@ -97,6 +100,16 @@ def shop(lab: Lab) -> Iterator[psycopg.Connection]:
             "returns_one_per_item",
         ),
         ("DELETE FROM products", "offers_product_id_fkey"),
+        ("UPDATE carrier.parcels SET status = 'lost'", "parcels_status_is_known"),
+        ("UPDATE carrier.parcels SET weight_g = 0", "parcels_weight_is_positive"),
+        ("UPDATE carrier.parcels SET cost = 0", "parcels_cost_is_positive"),
+        ("UPDATE carrier.parcels SET delivered_at = now()", "parcels_delivered_have_a_time"),
+        (
+            "INSERT INTO carrier.parcels SELECT 2, tracking_number, status, weight_g, cost, "
+            "recipient_name, recipient_phone, accepted_at, delivered_at, updated_at "
+            "FROM carrier.parcels",
+            "parcels_one_per_tracking_number",
+        ),
     ],
 )
 def test_the_database_keeps_the_rule(
@@ -138,9 +151,26 @@ def test_the_lake_cannot_read_personal_data(lab: Lab, role: Role) -> None:
 def test_the_lake_cannot_write_to_the_shop(lab: Lab, role: Role) -> None:
     with psycopg.connect(lab.settings.shop_conninfo(role), autocommit=True) as connection:
         connection.execute("SET default_transaction_read_only = off")
-        for table in lab.contracts:
+        for contract in lab.contracts_of("shop"):
             with pytest.raises(psycopg.errors.InsufficientPrivilege):
-                connection.execute(f"DELETE FROM {table}")  # noqa: S608
+                connection.execute(f"DELETE FROM {contract.table}")  # noqa: S608
+
+
+@pytest.mark.parametrize("role", ["lake_reader", "lake_cdc"])
+def test_the_lake_cannot_look_into_the_delivery_company(lab: Lab, role: Role) -> None:
+    with (
+        psycopg.connect(lab.settings.shop_conninfo(role)) as connection,
+        pytest.raises(psycopg.errors.InsufficientPrivilege),
+    ):
+        connection.execute("SELECT tracking_number FROM carrier.parcels")
+
+
+def test_the_delivery_company_cannot_look_into_the_shop(lab: Lab) -> None:
+    with (
+        psycopg.connect(lab.settings.shop_conninfo("carrier_api")) as connection,
+        pytest.raises(psycopg.errors.InsufficientPrivilege),
+    ):
+        connection.execute("SELECT id FROM orders")
 
 
 def test_only_shared_columns_are_published(lab: Lab) -> None:
@@ -152,7 +182,11 @@ def test_only_shared_columns_are_published(lab: Lab) -> None:
             ).fetchall()
         )
 
-    captured = {contract.table: contract.column_names for contract in lab.loaded_by("changes")}
+    captured = {
+        contract.table: contract.column_names
+        for contract in lab.contracts_of("shop")
+        if contract.load == "changes"
+    }
     assert published == captured
 
 

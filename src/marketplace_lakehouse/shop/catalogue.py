@@ -47,6 +47,26 @@ CITY_SHARES = (0.27, 0.16, 0.13, 0.12, 0.10, 0.06, 0.05, 0.04, 0.04, 0.03)
 FIRST_NAMES = ("Олена", "Андрій", "Ірина", "Максим", "Наталія", "Дмитро", "Юлія", "Богдан")
 LAST_NAMES = ("Коваль", "Шевчук", "Мельник", "Бондар", "Ткач", "Гончар", "Кравець", "Швець")
 
+SEARCHES = (
+    "смартфон",
+    "ноутбук для навчання",
+    "телевізор 55",
+    "холодильник",
+    "блендер",
+    "бездротові навушники",
+    "розумна лампа",
+    "чохол",
+    "зарядка type-c",
+    "подарунок до 1000 грн",
+)
+# In the order of the devices: desktop, mobile web, Android, iOS.
+USER_AGENTS = (
+    "Mozilla/5.0 (X11; Linux x86_64; rv:146.0) Gecko/20100101 Firefox/146.0",
+    "Mozilla/5.0 (Android 16; Mobile; rv:146.0) Gecko/146.0 Firefox/146.0",
+    "marketplace-android/4.12.0",
+    "marketplace-ios/4.11.2",
+)
+
 SELLER_STATUSES = ("active", "suspended")
 OFFER_STATUSES = ("active", "paused", "removed")
 PAYMENT_METHODS = ("card", "cash_on_delivery", "installments")

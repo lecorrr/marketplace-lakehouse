@@ -11,7 +11,8 @@ from marketplace_lakehouse.contracts import TableContract
 from marketplace_lakehouse.errors import ConcurrentLoadError, SourceError
 from marketplace_lakehouse.lab import Lab
 from marketplace_lakehouse.lake.bronze import open_bronze
-from marketplace_lakehouse.loads.batch import BatchLoad, load_tables
+from marketplace_lakehouse.loads.batch import load_tables
+from marketplace_lakehouse.loads.result import Loaded
 
 pytestmark = pytest.mark.integration
 
@@ -20,13 +21,6 @@ pytestmark = pytest.mark.integration
 def a_category(lab: Lab) -> None:
     with psycopg.connect(lab.settings.shop_conninfo("shop_app")) as connection:
         connection.execute("INSERT INTO categories (id, name) VALUES (1, 'Аудіо')")
-
-
-@pytest.fixture
-def namespace(request: pytest.FixtureRequest) -> str:
-    """Tables of its own for every test."""
-    name: str = request.node.originalname
-    return name
 
 
 @pytest.fixture
@@ -43,7 +37,7 @@ def add(connection: psycopg.Connection, name: str) -> None:
 
 def load(
     lab: Lab, contract: TableContract, namespace: str, as_of: datetime | None = None
-) -> BatchLoad:
+) -> Loaded:
     (result,) = load_tables(lab.shop, lab.catalog, [contract], as_of=as_of, namespace=namespace)
     return result
 

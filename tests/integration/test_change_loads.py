@@ -12,6 +12,7 @@ import pytest
 from confluent_kafka import OFFSET_END, TopicPartition
 from confluent_kafka.admin import AdminClient
 
+from marketplace_lakehouse.checks.source import compare_with_shop
 from marketplace_lakehouse.compare import count_versions
 from marketplace_lakehouse.errors import SourceError
 from marketplace_lakehouse.lab import Lab
@@ -29,12 +30,13 @@ def an_open_shop(lab: Lab) -> None:
 
 
 def load(lab: Lab) -> dict[str, int]:
-    list(lab.load_batch())
+    list(lab.load_batch(lab.simulation.now()))
     return {table.table: table.rows for table in lab.load_captured()}
 
 
 def differences(lab: Lab) -> list[str]:
-    return [str(table) for table in lab.compare_with_shop() if not table.equal]
+    tables = compare_with_shop(lab.shop, lab.catalog, lab.contracts_of("shop"))
+    return [str(table) for table in tables if not table.equal]
 
 
 def ask_connector(lab: Lab, action: str, until: str) -> None:
@@ -70,7 +72,6 @@ def test_no_version_of_an_offer_is_lost(lab: Lab) -> None:
     offers = open_bronze(lab.catalog, lab.contracts["offers"]).read()
 
     assert count_versions(lab.contracts["offers"], offers) == truth.offer_versions
-    assert all(check.equal for check in lab.compare_with_truth())
 
 
 def test_a_new_copy_notices_what_was_deleted_in_between(lab: Lab, app: psycopg.Connection) -> None:

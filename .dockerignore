@@ -1,0 +1,6 @@
+# Only what services/carrier/Dockerfile copies.
+*
+!pyproject.toml
+!uv.lock
+!services
+**/__pycache__

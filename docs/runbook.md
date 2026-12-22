@@ -2,7 +2,11 @@
 
 Every command exits with 1 when something is wrong, and says what. `uv run mlh status` shows how
 far each table is loaded, what the connector is doing and how much of its log the shop keeps for
-it. `docker compose logs connect` has Debezium's own words.
+it. `docker compose logs connect` has Debezium's own words, `docker compose logs carrier` those of
+the delivery company's API.
+
+A load that could not read one source has loaded the others. `uv run mlh load carrier` tries a
+single one again; the names are `shop`, `storefront`, `carrier` and `sellers`.
 
 ## `the shop no longer has the changes after the last capture`
 
@@ -66,6 +70,47 @@ uv run mlh recapture --anew offers orders shipments
 uv run mlh load
 ```
 
+The clicks have no copy to begin from. What the lake has of them is kept under another name, and
+the table begins again with what the new topic has:
+
+```sh
+uv run mlh set-aside clicks
+uv run mlh load storefront
+```
+
+## `events ... of partition ... are gone, Kafka kept them for too short`
+
+A warning: the load went on. No load ran for longer than Kafka keeps the clicks, which is seven
+days. They cannot be brought back. The offsets in the message say how many there were.
+
+## `the carrier's API ... still fails after 6 attempts`
+
+The parcels wait. A load after the API is back asks for everything since the last good one, so
+nothing has to be repeated by hand. `refused GET /v1/parcels: 401` is different: the key is wrong.
+Compose gives the API the key from `.env` when it starts, so after a change run `make up`.
+
+## `TOO MANY` in `mlh check rejected`
+
+A larger share of the rows than the contract allows does not fit it. The rows are in the lake with
+the reason, and nobody's numbers have them. The most frequent reasons are below the line. This
+shows where the newest ones came from, down to the line of a seller's file:
+
+```sh
+uv run mlh rejected price_lists --limit 50
+```
+
+If the source is wrong, tell whoever sends it. A seller sends the file again, and the next load
+takes it. If the contract is wrong, correct it, and begin the table again with everything the
+source still has:
+
+```sh
+uv run mlh set-aside price_lists
+uv run mlh load sellers
+```
+
+For the clicks that is what Kafka has of the last seven days. The older ones stay in the table
+that was set aside.
+
 ## `another load committed first, nothing was written`
 
 Two loads ran at the same time and this one lost. Nothing is wrong with the data. Run it again,
@@ -94,5 +139,8 @@ Start capture again. If the lake can do without it for longer, drop the slot
 
 ## Starting from nothing
 
-`uv run mlh reset --yes` empties the shop, its topics and the lake. `make clean` also deletes the
-services' data; after it, run `make up`.
+`uv run mlh reset --yes` empties the shop, its topics, the sellers' files and the lake.
+`make clean` also deletes the services' data; after it, run `make up`.
+
+`the shop was opened by simulator 1 and this is 2`: a newer version plays the same days in another
+way, so the shop has to start over with the command above.

@@ -13,7 +13,8 @@ import pytest
 
 from marketplace_lakehouse.contracts import load_contracts
 from marketplace_lakehouse.errors import ContractError, LakehouseError, SourceError
-from marketplace_lakehouse.sources.debezium import Message, to_rows
+from marketplace_lakehouse.sources.debezium import to_rows
+from marketplace_lakehouse.sources.messages import Message
 
 RECORDED = Path(__file__).parents[1] / "fixtures" / "debezium"
 OFFERS = load_contracts()["offers"]

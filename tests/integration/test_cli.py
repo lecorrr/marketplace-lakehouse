@@ -1,33 +1,16 @@
 from __future__ import annotations
 
-from collections.abc import Callable
 from datetime import date
 
 import psycopg
 import pytest
+from support.command import Run
 
 from marketplace_lakehouse import __version__
-from marketplace_lakehouse.cli import main
 from marketplace_lakehouse.lab import Lab
 from marketplace_lakehouse.shop.profiles import PROFILES
 
 pytestmark = pytest.mark.integration
-
-Run = Callable[..., tuple[int, str, str]]
-
-
-@pytest.fixture
-def mlh(lab: Lab, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> Run:
-    """The command on this module's own shop: exit code, output, complaints."""
-    monkeypatch.setenv("MLH_SHOP_DATABASE", lab.settings.shop_database)
-    monkeypatch.setenv("MLH_WAREHOUSE", lab.settings.warehouse)
-
-    def run(*arguments: str) -> tuple[int, str, str]:
-        code = main(arguments)
-        printed = capsys.readouterr()
-        return code, printed.out, printed.err
-
-    return run
 
 
 def test_the_shop_opens_once(mlh: Run) -> None:
@@ -37,7 +20,10 @@ def test_the_shop_opens_once(mlh: Run) -> None:
     assert mlh("open", "--profile", "tiny")[0] == 0
 
     code, _, complaint = mlh("open", "--profile", "tiny")
-    assert (code, complaint) == (1, "mlh: the shop is already open; `mlh reset` starts over\n")
+    assert (code, complaint) == (
+        1,
+        "mlh: the shop is already open; `mlh reset --yes` starts over\n",
+    )
 
 
 def test_a_day_is_played_loaded_and_checked(mlh: Run) -> None:
@@ -49,9 +35,48 @@ def test_a_day_is_played_loaded_and_checked(mlh: Run) -> None:
     code, output, complaint = mlh("check")
 
     assert (code, complaint) == (0, "")
-    assert output.count("equal\n") == 10
-    assert "13 of 13 numbers equal what really happened" in output
-    assert f"mlh {__version__}" in mlh("status")[1]
+    assert output.count("equal\n") == 13
+    assert "33 of 33 numbers equal what really happened" in output
+    code, output, _ = mlh("status")
+    assert code == 0
+    assert f"mlh {__version__}" in output
+    # The clicks, parcels and price lists have times, the captured tables offsets.
+    assert output.count("up to 2026-") == 9
+    assert output.count("up to offset ") == 3
+
+
+def test_a_source_that_is_down_does_not_keep_the_others_from_loading(
+    mlh: Run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mlh("advance")
+    monkeypatch.setenv("MLH_CARRIER_URL", "http://127.0.0.1:9")
+    monkeypatch.setenv("MLH_CARRIER_ATTEMPTS", "1")
+
+    code, output, complaint = mlh("load")
+
+    assert code == 1
+    assert complaint.startswith("mlh: carrier: the carrier's API at http://127.0.0.1:9")
+    loaded = {line.split()[0] for line in output.splitlines()}
+    assert {"orders", "offers", "clicks", "price_lists"} <= loaded
+    monkeypatch.undo()
+
+
+def test_one_source_can_be_loaded_alone(mlh: Run) -> None:
+    code, output, _ = mlh("load", "carrier")
+
+    assert code == 0
+    assert [line.split()[0] for line in output.splitlines()] == ["parcels"]
+
+
+def test_a_table_begins_again_with_what_its_source_still_has(mlh: Run) -> None:
+    code, output, _ = mlh("set-aside", "price_lists")
+    assert code == 0
+    assert "bronze.price_lists_until_" in output
+
+    assert mlh("load", "sellers")[0] == 0
+    assert mlh("check", "truth")[0] == 0
+    with pytest.raises(SystemExit):
+        mlh("set-aside", "offers")
 
 
 def test_a_row_deleted_behind_a_watermark_is_found(mlh: Run, app: psycopg.Connection) -> None:
@@ -103,7 +128,7 @@ def test_the_demo_ends_well(mlh: Run) -> None:
     code, output, _ = mlh("demo", "--profile", "tiny", "--days", "2")
 
     assert code == 0
-    assert "13 of 13 numbers equal what really happened" in output
+    assert "33 of 33 numbers equal what really happened" in output
 
 
 def test_a_day_that_fails_half_way_did_not_happen(

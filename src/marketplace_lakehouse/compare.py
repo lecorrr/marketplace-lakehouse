@@ -16,7 +16,7 @@ from marketplace_lakehouse.lab import Lab
 from marketplace_lakehouse.lake.bronze import open_bronze
 from marketplace_lakehouse.loads.batch import load_tables
 from marketplace_lakehouse.loads.changes import load_changes
-from marketplace_lakehouse.shop.market import Truth
+from marketplace_lakehouse.shop.day import Truth
 from marketplace_lakehouse.shop.profiles import Profile
 from marketplace_lakehouse.sources.kafka import Topics
 
@@ -42,7 +42,8 @@ def compare_loads(
     report: Callable[[Truth], None],
 ) -> tuple[Truth, list[LoadOutcome]]:
     """Runs in a shop and a warehouse of its own, which it empties first."""
-    lab = Lab(settings.model_copy(update={"shop_database": "shop_compare", "warehouse": "compare"}))
+    own = settings.model_copy(update={"shop_database": "shop_compare", "warehouse": "compare"})
+    lab = Lab(own, with_outside=False)
     lab.start_over()
     lab.simulation.open(profile, seed, start)
     contracts = {load: lab.contracts["offers"].model_copy(update={"load": load}) for load in LOADS}
@@ -75,7 +76,11 @@ def _load_all(lab: Lab, contracts: dict[Load, TableContract]) -> None:
     lab.capture.wait_until_captured()
     with Topics.connect(lab.settings) as topics:
         for _ in load_changes(
-            topics, lab.catalog, [contracts["changes"]], namespace=_namespace("changes")
+            topics,
+            lab.settings,
+            lab.catalog,
+            [contracts["changes"]],
+            namespace=_namespace("changes"),
         ):
             pass
 

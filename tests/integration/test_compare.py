@@ -9,7 +9,7 @@ import pytest
 
 from marketplace_lakehouse.compare import compare_loads
 from marketplace_lakehouse.config import Settings
-from marketplace_lakehouse.shop.market import Truth
+from marketplace_lakehouse.shop.day import Truth
 from marketplace_lakehouse.shop.profiles import PROFILES
 
 pytestmark = pytest.mark.integration

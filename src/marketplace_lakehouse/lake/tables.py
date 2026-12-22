@@ -13,7 +13,7 @@ which would load them twice. The tables here are created with that turned off.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from typing import Self
 
@@ -22,10 +22,11 @@ from pyiceberg.catalog import Catalog
 from pyiceberg.conversions import from_bytes
 from pyiceberg.exceptions import CommitFailedException
 from pyiceberg.expressions import AlwaysTrue, BooleanExpression
+from pyiceberg.manifest import DataFile
 from pyiceberg.partitioning import PartitionField, PartitionSpec
 from pyiceberg.schema import Schema
 from pyiceberg.table import Table
-from pyiceberg.transforms import DayTransform
+from pyiceberg.transforms import DayTransform, IdentityTransform
 from pyiceberg.types import (
     BooleanType,
     DateType,
@@ -76,8 +77,17 @@ class LakeTable:
         self.name = ".".join(table.name())
 
     @classmethod
-    def open(cls, catalog: Catalog, name: str, schema: pa.Schema, day_of: str) -> Self:
-        """Opens the table; creates it, partitioned by day of `day_of`, if there is none."""
+    def open(
+        cls,
+        catalog: Catalog,
+        name: str,
+        schema: pa.Schema,
+        *,
+        day_of: str,
+        also_by: str | None = None,
+    ) -> Self:
+        """Opens the table. If there is none, creates it with a partition for each day of the
+        time in `day_of`, and within it for each value of `also_by`."""
         if not catalog.table_exists(name):
             catalog.create_namespace_if_not_exists(name.rsplit(".", 1)[0])
             wanted = Schema(
@@ -88,11 +98,22 @@ class LakeTable:
                     for n, field in enumerate(schema, start=1)
                 )
             )
-            by_day = PartitionField(
-                wanted.find_field(day_of).field_id, 1000, DayTransform(), f"{day_of.strip('_')}_day"
-            )
+            partitions = [
+                PartitionField(
+                    wanted.find_field(day_of).field_id,
+                    1000,
+                    DayTransform(),
+                    f"{day_of.strip('_')}_day",
+                )
+            ]
+            if also_by is not None:
+                partitions.append(
+                    PartitionField(
+                        wanted.find_field(also_by).field_id, 1001, IdentityTransform(), also_by
+                    )
+                )
             catalog.create_table_if_not_exists(
-                name, wanted, partition_spec=PartitionSpec(by_day), properties=_PROPERTIES
+                name, wanted, partition_spec=PartitionSpec(*partitions), properties=_PROPERTIES
             )
         table = cls(catalog.load_table(name), schema)
         table._match_schema()
@@ -117,17 +138,27 @@ class LakeTable:
 
     def position(self, column: str) -> int | None:
         """The largest value of a number or time column; times are microseconds since 1970."""
+        return max((largest for _, largest in self._largest(column)), default=None)
+
+    def positions(self, column: str, per: str) -> dict[int, int]:
+        """The largest value of `column` for each value of `per`, which the table is partitioned
+        by. A file then holds one value of it, and compaction cannot mix them."""
+        names = [field.name for field in self._table.spec().fields]
+        positions: dict[int, int] = {}
+        for file, largest in self._largest(column):
+            group = int(file.partition[names.index(per)])
+            positions[group] = max(largest, positions.get(group, largest))
+        return positions
+
+    def _largest(self, column: str) -> Iterator[tuple[DataFile, int]]:
         field = self._table.schema().find_field(column)
         if not isinstance(field.field_type, (LongType, TimestamptzType)):
             raise TypeError(f"{column} is {field.field_type}, not a number or a time")
-        largest: int | None = None
         for task in self._table.scan().plan_files():
             bound = (task.file.upper_bounds or {}).get(field.field_id)
             if bound is None:
                 raise LakeError(f"{self.name}: no statistics for {column} in {task.file.file_path}")
-            value = int(from_bytes(field.field_type, bound))
-            largest = value if largest is None else max(largest, value)
-        return largest
+            yield task.file, int(from_bytes(field.field_type, bound))
 
     def append(self, parts: Iterable[pa.Table]) -> int:
         """Appends all parts in one commit, or none of them. Returns the number of rows."""
@@ -135,7 +166,7 @@ class LakeTable:
         try:
             with self._table.transaction() as transaction:
                 for part in parts:
-                    transaction.append(part.cast(self._schema))
+                    transaction.append(part.select(self._schema.names).cast(self._schema))
                     rows += part.num_rows
         except CommitFailedException as error:
             raise ConcurrentLoadError(
@@ -148,6 +179,9 @@ class LakeTable:
         return self._table.scan(
             row_filter=where or AlwaysTrue(), selected_fields=columns or ("*",)
         ).to_arrow()
+
+    def count(self, where: BooleanExpression) -> int:
+        return self._table.scan(row_filter=where).count()
 
     def contents(self) -> Contents:
         """From the metadata, without opening a data file."""

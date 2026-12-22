@@ -10,7 +10,8 @@ from hypothesis import strategies as st
 from support.book import Book
 
 from marketplace_lakehouse.shop.columns import start_of_day
-from marketplace_lakehouse.shop.market import Day, Market
+from marketplace_lakehouse.shop.day import Day
+from marketplace_lakehouse.shop.market import Market
 from marketplace_lakehouse.shop.profiles import PROFILES
 
 TINY = PROFILES["tiny"]
