@@ -1,0 +1,127 @@
+"""Reading and validating the contract files."""
+
+from __future__ import annotations
+
+import re
+import tomllib
+from collections.abc import Iterable
+from dataclasses import dataclass
+from functools import cached_property
+from importlib import resources
+from importlib.resources.abc import Traversable
+from typing import Literal, Self
+
+import pyarrow as pa
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+
+from marketplace_lakehouse.errors import ContractError
+
+# full: the whole table every time. incremental: the rows changed since the last load.
+# changes: every change, from the database's log.
+Load = Literal["full", "incremental", "changes"]
+
+_NAME = re.compile(r"^[a-z][a-z0-9_]*$")
+_NUMERIC = re.compile(r"^numeric\((\d+),(\d+)\)$")
+_ARROW_TYPES = {
+    "bigint": pa.int64(),
+    "integer": pa.int32(),
+    "text": pa.string(),
+    "boolean": pa.bool_(),
+    "date": pa.date32(),
+    "timestamptz": pa.timestamp("us", tz="UTC"),
+}
+
+
+@dataclass(frozen=True)
+class Column:
+    name: str
+    type: str
+    nullable: bool
+
+    @classmethod
+    def parse(cls, name: str, text: str) -> Self:
+        type_ = text.removesuffix(" null")
+        if type_ not in _ARROW_TYPES and not _NUMERIC.match(type_):
+            raise ValueError(f"{name}: unknown type {text!r}")
+        return cls(name, type_, nullable=text.endswith(" null"))
+
+    @property
+    def arrow(self) -> pa.DataType:
+        if numeric := _NUMERIC.match(self.type):
+            return pa.decimal128(int(numeric[1]), int(numeric[2]))
+        return _ARROW_TYPES[self.type]
+
+    @property
+    def postgres(self) -> str:
+        """The type as PostgreSQL's format_type() prints it."""
+        return "timestamp with time zone" if self.type == "timestamptz" else self.type
+
+
+class TableContract(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    table: str
+    description: str
+    load: Load
+    key: str = "id"
+    changed_at: str = "updated_at"
+    declared: dict[str, str] = Field(alias="columns", min_length=1)
+    not_shared: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("table")
+    @classmethod
+    def _table_is_a_plain_name(cls, table: str) -> str:
+        if not _NAME.match(table):
+            raise ValueError(f"{table!r} is not a plain lower-case name")
+        return table
+
+    @field_validator("declared")
+    @classmethod
+    def _columns_are_readable(cls, declared: dict[str, str]) -> dict[str, str]:
+        for name, type_ in declared.items():
+            if not _NAME.match(name):
+                raise ValueError(f"{name!r} is not a plain lower-case name")
+            Column.parse(name, type_)
+        return declared
+
+    @model_validator(mode="after")
+    def _roles_point_at_shared_columns(self) -> Self:
+        for role, name in (("key", self.key), ("changed_at", self.changed_at)):
+            if name not in self.declared:
+                raise ValueError(f"{role} is {name!r}, which is not one of the columns")
+        if both := self.declared.keys() & self.not_shared.keys():
+            raise ValueError(f"both shared and not shared: {', '.join(sorted(both))}")
+        return self
+
+    @cached_property
+    def columns(self) -> tuple[Column, ...]:
+        return tuple(Column.parse(name, type_) for name, type_ in self.declared.items())
+
+    @property
+    def column_names(self) -> list[str]:
+        return list(self.declared)
+
+    @property
+    def arrow_schema(self) -> pa.Schema:
+        return pa.schema([(column.name, column.arrow) for column in self.columns])
+
+
+def parse_contract(text: str, name: str) -> TableContract:
+    try:
+        contract = TableContract.model_validate(tomllib.loads(text))
+    except (tomllib.TOMLDecodeError, ValidationError) as error:
+        raise ContractError(f"contract {name}: {error}") from error
+    if contract.table != name.removesuffix(".toml"):
+        raise ContractError(f"contract {name}: describes {contract.table}, so the name is wrong")
+    return contract
+
+
+def _shop_files() -> Iterable[Traversable]:
+    folder = resources.files("marketplace_lakehouse.contracts") / "shop"
+    return sorted((f for f in folder.iterdir() if f.name.endswith(".toml")), key=lambda f: f.name)
+
+
+def load_contracts() -> dict[str, TableContract]:
+    """Every contract by table name, in alphabetical order."""
+    contracts = [parse_contract(file.read_text("utf-8"), file.name) for file in _shop_files()]
+    return {contract.table: contract for contract in contracts}

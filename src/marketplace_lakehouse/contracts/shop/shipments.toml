@@ -1,0 +1,13 @@
+table = "shipments"
+description = "One parcel per seller in an order"
+load = "changes"
+
+[columns]
+id = "bigint"
+order_id = "bigint"
+seller_id = "bigint"
+carrier = "text"
+tracking_number = "text"
+status = "text"
+created_at = "timestamptz"
+updated_at = "timestamptz"

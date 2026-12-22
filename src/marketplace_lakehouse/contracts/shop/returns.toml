@@ -1,0 +1,12 @@
+table = "returns"
+description = "Goods sent back and the money returned for them. Rows are added and never changed"
+load = "incremental"
+
+[columns]
+id = "bigint"
+order_item_id = "bigint"
+quantity = "integer"
+refund_amount = "numeric(12,2)"
+reason = "text"
+created_at = "timestamptz"
+updated_at = "timestamptz"

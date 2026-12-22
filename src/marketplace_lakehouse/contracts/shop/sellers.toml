@@ -1,0 +1,12 @@
+table = "sellers"
+description = "Companies that sell on the marketplace"
+load = "full"
+
+[columns]
+id = "bigint"
+name = "text"
+city = "text"
+status = "text"
+joined_on = "date"
+created_at = "timestamptz"
+updated_at = "timestamptz"

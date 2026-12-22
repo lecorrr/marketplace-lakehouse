@@ -1,0 +1,11 @@
+table = "commission_rates"
+description = "What the marketplace keeps of a sale, by category and start date. A rate may be entered after the date it starts on"
+load = "full"
+
+[columns]
+id = "bigint"
+category_id = "bigint"
+percent = "numeric(5,2)"
+valid_from = "date"
+created_at = "timestamptz"
+updated_at = "timestamptz"

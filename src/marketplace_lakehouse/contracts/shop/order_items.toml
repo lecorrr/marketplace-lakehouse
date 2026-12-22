@@ -1,0 +1,14 @@
+table = "order_items"
+description = "What was bought, at the price on the day. Rows are added and never changed"
+load = "incremental"
+
+[columns]
+id = "bigint"
+order_id = "bigint"
+offer_id = "bigint"
+product_id = "bigint"
+seller_id = "bigint"
+quantity = "integer"
+unit_price = "numeric(12,2)"
+created_at = "timestamptz"
+updated_at = "timestamptz"

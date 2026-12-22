@@ -1,0 +1,17 @@
+table = "orders"
+description = "Orders and where they stand. An order can pass through several states between two loads"
+load = "changes"
+
+[columns]
+id = "bigint"
+customer_id = "bigint"
+status = "text"
+payment_method = "text"
+delivery_method = "text"
+city = "text"
+placed_at = "timestamptz"
+paid_at = "timestamptz null"
+delivered_at = "timestamptz null"
+cancelled_at = "timestamptz null"
+created_at = "timestamptz"
+updated_at = "timestamptz"

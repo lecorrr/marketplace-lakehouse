@@ -1,0 +1,13 @@
+table = "customers"
+description = "Who buys. Names and phones stay in the shop"
+load = "incremental"
+
+[columns]
+id = "bigint"
+city = "text"
+created_at = "timestamptz"
+updated_at = "timestamptz"
+
+[not_shared]
+full_name = "personal data"
+phone = "personal data"

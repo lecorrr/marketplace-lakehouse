@@ -1,0 +1,9 @@
+table = "categories"
+description = "The catalogue's categories"
+load = "full"
+
+[columns]
+id = "bigint"
+name = "text"
+created_at = "timestamptz"
+updated_at = "timestamptz"

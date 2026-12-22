@@ -1,0 +1,214 @@
+name: marketplace-lakehouse
+
+# Every port is published on the loopback address only. Settings come from .env (`make env`).
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+x-service: &service
+  security_opt: ["no-new-privileges:true"]
+  restart: unless-stopped
+  logging: *logging
+
+services:
+  # The marketplace's own database. In real life it belongs to another team.
+  shop-db:
+    <<: *service
+    image: postgres:18
+    command:
+      - postgres
+      - --wal_level=logical
+      - --max_wal_size=2GB
+      # Change capture that has stopped may hold this much of the log, not the whole disk.
+      - --max_slot_wal_keep_size=4GB
+    environment:
+      POSTGRES_PASSWORD: ${MLH_SHOP_ADMIN_PASSWORD:?run make env}
+    volumes:
+      # PostgreSQL 18 images keep the data in a folder per version: mount the parent.
+      - shop-db:/var/lib/postgresql
+    ports: ["127.0.0.1:55441:5432"]
+    healthcheck: &postgres-healthcheck
+      # Over TCP: during first-time setup the server listens on its socket only.
+      test: ["CMD", "pg_isready", "--host=127.0.0.1", "--username=postgres"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+    shm_size: 256m
+    mem_limit: 1g
+
+  # The lake: files in an S3 store, and a catalog that knows which files are a table.
+  object-store:
+    <<: *service
+    image: chrislusf/seaweedfs:4.57
+    command:
+      - server
+      - -ip=object-store
+      - -ip.bind=0.0.0.0
+      - -master.telemetry=false
+      - -s3
+      - -s3.config=/etc/seaweedfs/s3.json
+      # It has a table catalog of its own; the lake uses the one below.
+      - -s3.port.iceberg=0
+      - -s3.port.lance=0
+    configs:
+      - source: s3-identities
+        target: /etc/seaweedfs/s3.json
+    volumes: ["object-store:/data"]
+    ports: ["127.0.0.1:58333:8333"]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8333/healthz"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+    mem_limit: 1g
+
+  # Without this the store answers before a file is on the disk, and a power cut can leave a table
+  # that points at files nobody saved.
+  object-store-setup:
+    image: chrislusf/seaweedfs:4.57
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      # The shell exits with 0 whatever happens, so look at what it says.
+      - >-
+        echo "fs.configure -locationPrefix=/buckets/ -fsync -apply"
+        | weed shell -master=object-store:9333
+        | grep '"fsync": *true'
+    depends_on:
+      object-store:
+        condition: service_healthy
+    restart: "no"
+    logging: *logging
+
+  catalog-db:
+    <<: *service
+    image: postgres:18
+    environment:
+      POSTGRES_DB: catalog
+      POSTGRES_PASSWORD: ${MLH_CATALOG_DB_PASSWORD:?run make env}
+    volumes: ["catalog-db:/var/lib/postgresql"]
+    healthcheck: *postgres-healthcheck
+    mem_limit: 512m
+
+  catalog-migrate:
+    image: &catalog-image quay.io/lakekeeper/catalog:v0.15.3
+    command: ["migrate"]
+    environment: &catalog-environment
+      LAKEKEEPER__PG_DATABASE_URL_READ: &catalog-db-url postgresql://postgres:${MLH_CATALOG_DB_PASSWORD:?run make env}@catalog-db:5432/catalog
+      LAKEKEEPER__PG_DATABASE_URL_WRITE: *catalog-db-url
+      LAKEKEEPER__PG_ENCRYPTION_KEY: ${MLH_CATALOG_ENCRYPTION_KEY:?run make env}
+      RUST_LOG: warn
+    depends_on:
+      catalog-db:
+        condition: service_healthy
+    restart: "no"
+    logging: *logging
+
+  catalog:
+    <<: *service
+    image: *catalog-image
+    command: ["serve"]
+    environment: *catalog-environment
+    ports: ["127.0.0.1:58181:8181"]
+    depends_on:
+      catalog-db:
+        condition: service_healthy
+        restart: true
+      catalog-migrate:
+        condition: service_completed_successfully
+      object-store-setup:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "/home/nonroot/lakekeeper", "healthcheck"]
+      interval: 3s
+      timeout: 5s
+      retries: 40
+    mem_limit: 256m
+
+  # Change capture: Debezium reads shop-db's log and writes every change to Kafka.
+  kafka:
+    <<: *service
+    image: apache/kafka:4.4.0
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      # Containers use kafka:9092, the host 127.0.0.1:59092.
+      KAFKA_LISTENERS: CONTROLLER://:9093,INTERNAL://:9092,HOST://:59092
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:9092,HOST://127.0.0.1:59092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,INTERNAL:PLAINTEXT,HOST:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_SHARE_COORDINATOR_STATE_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_SHARE_COORDINATOR_STATE_TOPIC_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      # One broker has no replica, so a message is on the disk before it is acknowledged.
+      KAFKA_LOG_FLUSH_INTERVAL_MESSAGES: 1
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_HEAP_OPTS: -Xms256m -Xmx512m
+      CLUSTER_ID: bWFya2V0cGxhY2UtbGFrZQ
+    hostname: kafka
+    volumes: ["kafka:/var/lib/kafka/data"]
+    ports: ["127.0.0.1:59092:59092"]
+    healthcheck:
+      # Only opens the port Connect uses: Kafka's own tools start a JVM for every check.
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9092"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+    mem_limit: 1g
+
+  connect:
+    <<: *service
+    image: quay.io/debezium/connect:3.7.1.Final
+    environment:
+      BOOTSTRAP_SERVERS: kafka:9092
+      GROUP_ID: connect
+      CONFIG_STORAGE_TOPIC: connect.configs
+      OFFSET_STORAGE_TOPIC: connect.offsets
+      STATUS_STORAGE_TOPIC: connect.status
+      CONNECT_CONFIG_STORAGE_REPLICATION_FACTOR: 1
+      CONNECT_OFFSET_STORAGE_REPLICATION_FACTOR: 1
+      CONNECT_STATUS_STORAGE_REPLICATION_FACTOR: 1
+      CONNECT_KEY_CONVERTER_SCHEMAS_ENABLE: "false"
+      CONNECT_VALUE_CONVERTER_SCHEMAS_ENABLE: "false"
+      # A load waits until its changes are confirmed; the default is once a minute.
+      OFFSET_FLUSH_INTERVAL_MS: 1000
+      # The connector's configuration names this variable instead of holding the password.
+      CONNECT_CONFIG_PROVIDERS: env
+      CONNECT_CONFIG_PROVIDERS_ENV_CLASS: org.apache.kafka.common.config.provider.EnvVarConfigProvider
+      CONNECT_CONFIG_PROVIDERS_ENV_PARAM_ALLOWLIST_PATTERN: SHOP_CDC_.*
+      SHOP_CDC_PASSWORD: ${MLH_LAKE_CDC_PASSWORD:?run make env}
+      KAFKA_HEAP_OPTS: -Xms256m -Xmx1g
+    ports: ["127.0.0.1:58083:8083"]
+    depends_on:
+      kafka:
+        condition: service_healthy
+      shop-db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--output", "/dev/null", "http://127.0.0.1:8083/connectors"]
+      interval: 3s
+      timeout: 5s
+      retries: 60
+    mem_limit: 1536m
+
+configs:
+  s3-identities:
+    content: |
+      {"identities": [{"name": "lake",
+        "credentials": [{"accessKey": "${MLH_S3_ACCESS_KEY:?run make env}",
+                         "secretKey": "${MLH_S3_SECRET_KEY:?run make env}"}],
+        "actions": ["Admin", "Read", "Write", "List", "Tagging"]}]}
+
+volumes:
+  shop-db:
+  object-store:
+  catalog-db:
+  kafka:

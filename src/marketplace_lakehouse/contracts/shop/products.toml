@@ -1,0 +1,11 @@
+table = "products"
+description = "Catalogue cards. Sellers put their offers on a card"
+load = "incremental"
+
+[columns]
+id = "bigint"
+category_id = "bigint"
+name = "text"
+brand = "text"
+created_at = "timestamptz"
+updated_at = "timestamptz"
