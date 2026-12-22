@@ -42,7 +42,7 @@ services:
   # The lake: files in an S3 store, and a catalog that knows which files are a table.
   object-store:
     <<: *service
-    image: chrislusf/seaweedfs:4.57
+    image: chrislusf/seaweedfs:4.58
     command:
       - server
       - -ip=object-store
@@ -68,7 +68,7 @@ services:
   # Without this the store answers before a file is on the disk, and a power cut can leave a table
   # that points at files nobody saved.
   object-store-setup:
-    image: chrislusf/seaweedfs:4.57
+    image: chrislusf/seaweedfs:4.58
     entrypoint: ["/bin/sh", "-c"]
     command:
       # The shell exits with 0 whatever happens, so look at what it says.
