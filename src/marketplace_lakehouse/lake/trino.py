@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import trino
@@ -30,6 +30,8 @@ class Trino:
             "s3.endpoint": settings.catalog_s3_endpoint,
             "s3.region": settings.s3_region,
             "s3.path-style-access": "true",
+            # The default is 20, and a query then hangs for minutes when the store is gone.
+            "s3.max-error-retries": "6",
             "s3.aws-access-key": "${ENV:LAKE_S3_ACCESS_KEY}",
             "s3.aws-secret-key": "${ENV:LAKE_S3_SECRET_KEY}",
         }
@@ -44,16 +46,29 @@ class Trino:
     def _catalog(self) -> str:
         return f'"{self._settings.warehouse}"'
 
-    def query(self, sql: str, parameters: Sequence[object] = ()) -> list[dict[str, Any]]:
-        return self._run(sql, parameters, self._settings.warehouse)
+    def query(
+        self, sql: str, parameters: Sequence[object] = (), **session: str
+    ) -> list[dict[str, Any]]:
+        """`session` has properties of the catalog that hold for this statement."""
+        catalog = self._settings.warehouse
+        properties = {f"{catalog}.{name}": value for name, value in session.items()}
+        return self._run(sql, parameters, catalog, properties)
 
     def _run(
-        self, sql: str, parameters: Sequence[object] = (), catalog: str | None = None
+        self,
+        sql: str,
+        parameters: Sequence[object] = (),
+        catalog: str | None = None,
+        session: Mapping[str, str] | None = None,
     ) -> list[dict[str, Any]]:
         settings = self._settings
         try:
             with trino.dbapi.connect(  # type: ignore[no-untyped-call]  # its values are typed below
-                host=settings.trino_host, port=settings.trino_port, user="mlh", catalog=catalog
+                host=settings.trino_host,
+                port=settings.trino_port,
+                user="mlh",
+                catalog=catalog,
+                session_properties=session,
             ) as connection:
                 cursor = connection.cursor()
                 cursor.execute(sql, parameters or None)

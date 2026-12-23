@@ -1,6 +1,7 @@
 table = "order_items"
 description = "What was bought, at the price on the day. Rows are added and never changed"
 load = "incremental"
+fresh_within_hours = 12
 
 [columns]
 id = "bigint"

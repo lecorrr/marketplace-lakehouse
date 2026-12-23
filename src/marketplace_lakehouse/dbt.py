@@ -46,6 +46,8 @@ def run_dbt(settings: Settings, arguments: Sequence[str], *, quiet: bool = False
             "DBT_PROFILES_DIR": str(_PROJECT),
             "DBT_TARGET_PATH": str(output),
             "DBT_LOG_PATH": str(output),
+            # In a file or in Airflow's log the codes for colours are only in the way.
+            "DBT_USE_COLORS": str(sys.stdout.isatty()),
             "MLH_TRINO_HOST": settings.trino_host,
             "MLH_TRINO_PORT": str(settings.trino_port),
             "MLH_WAREHOUSE": settings.warehouse,
@@ -54,9 +56,10 @@ def run_dbt(settings: Settings, arguments: Sequence[str], *, quiet: bool = False
     )
     well = finished.returncode == 0
     if not well:
-        # dbt itself writes to the standard output. This is from the libraries it uses, and they
-        # have something to say every time.
-        sys.stderr.write(finished.stderr)
+        # dbt itself writes to the standard output. This is from the libraries it uses, and what is
+        # only for information they say every time.
+        lines = finished.stderr.splitlines(keepends=True)
+        sys.stderr.writelines(line for line in lines if not line.startswith("INFO:"))
     return DbtRun(well, _results(results))
 
 

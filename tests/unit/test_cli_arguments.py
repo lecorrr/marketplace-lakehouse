@@ -14,6 +14,8 @@ from marketplace_lakehouse.cli import main
         (["at", "2026-09-25", "--known-at", "now"], "--known-at: 'now' is not like"),
         (["numbers", "25.09.2026"], "argument day: '25.09.2026' is not like 2026-09-25"),
         (["advance", "--days", "0"], "argument --days: 0 is not at least 1"),
+        (["advance", "--days", "2", "--to", "2026-09-25"], "not allowed with argument --days"),
+        (["upkeep", "--keep-days", "-1"], "argument --keep-days: -1 is not at least 0"),
         (["build", "--anew", "offer"], "invalid choice: 'offer'"),
         (["versions", "clicks", "1"], "invalid choice: 'clicks'"),
         (["reset"], "the following arguments are required: --yes"),

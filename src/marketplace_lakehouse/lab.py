@@ -5,31 +5,43 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from functools import cached_property
 from typing import Any
 
 import adbc_driver_manager
 import psycopg
 import pyarrow as pa
+from botocore.exceptions import BotoCoreError, ClientError
 from pyiceberg.catalog import Catalog
+from pyiceberg.exceptions import RESTError
 
 from marketplace_lakehouse.checks.contracts import ContractReport, check_contracts
+from marketplace_lakehouse.checks.freshness import NUMBERS_ALLOWED, Freshness, freshness
 from marketplace_lakehouse.checks.history import HistoryReport, check_history
 from marketplace_lakehouse.checks.outside import compare_events, compare_files, compare_parcels
 from marketplace_lakehouse.checks.rejected import RejectedShare, rejected_rows, rejected_share
 from marketplace_lakehouse.checks.source import Comparison, compare_with_shop
 from marketplace_lakehouse.checks.truth import TruthCheck, compare_with_truth
+from marketplace_lakehouse.checks.volumes import DAYS_BEFORE, Volume, compare_with_usual
 from marketplace_lakehouse.clock import Clock
 from marketplace_lakehouse.config import Settings
 from marketplace_lakehouse.contracts import SOURCES, Source, TableContract, load_contracts
 from marketplace_lakehouse.dbt import DbtRun, forget_runs, run_dbt
 from marketplace_lakehouse.errors import ContractError, LakeError, LakehouseError
-from marketplace_lakehouse.history.build import Built, Progress, build_history, progress
+from marketplace_lakehouse.history.build import (
+    NOTES,
+    Built,
+    Progress,
+    build_history,
+    progress,
+)
 from marketplace_lakehouse.history.moments import shop_at
 from marketplace_lakehouse.history.tables import HISTORY, versions_of
-from marketplace_lakehouse.lake.bronze import bronze_tables, set_aside
+from marketplace_lakehouse.lake.bronze import BRONZE, bronze_tables, set_aside, unfinished
+from marketplace_lakehouse.lake.tables import LakeTable
 from marketplace_lakehouse.lake.trino import Trino
+from marketplace_lakehouse.lake.upkeep import Tidied, tidy
 from marketplace_lakehouse.lake.warehouse import connect, drop_tables, prepare_warehouse
 from marketplace_lakehouse.loads.batch import load_tables
 from marketplace_lakehouse.loads.changes import load_changes
@@ -37,7 +49,7 @@ from marketplace_lakehouse.loads.events import load_events
 from marketplace_lakehouse.loads.parcels import load_parcels
 from marketplace_lakehouse.loads.price_lists import load_price_lists
 from marketplace_lakehouse.loads.result import Loaded
-from marketplace_lakehouse.marts import numbers_as_known, numbers_of, statements_of
+from marketplace_lakehouse.marts import last_days, numbers_as_known, numbers_of, statements_of
 from marketplace_lakehouse.shop.database import drop_shop, prepare_shop
 from marketplace_lakehouse.shop.simulation import Simulation
 from marketplace_lakehouse.sources.capture import ChangeCapture
@@ -46,15 +58,20 @@ from marketplace_lakehouse.sources.inbox import Inbox
 from marketplace_lakehouse.sources.kafka import Topics, create_clicks_topic, delete_topics
 from marketplace_lakehouse.sources.postgres import ShopReader
 
-# What a source can fail with while the program itself is in order.
-FAILURES = (LakehouseError, psycopg.Error, adbc_driver_manager.Error)
+# What the services can fail with while the program itself is in order. The object store does it
+# with an OSError when PyArrow asks and with others when boto3 does, the catalog with a RESTError
+# when it is ill and an OSError when it is gone.
+SHOP_FAILURES = (psycopg.Error, adbc_driver_manager.Error)
+LAKE_FAILURES = (OSError, BotoCoreError, ClientError, RESTError)
+FAILURES = (LakehouseError, *SHOP_FAILURES, *LAKE_FAILURES)
 
 _LOG = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
 class Failed:
-    source: Source
+    # A source or a table.
+    what: str
     error: Exception
 
 
@@ -240,6 +257,24 @@ class Lab:
                 "tables: `mlh build` brings it up to date"
             )
 
+    def upkeep(self, *, keep: timedelta) -> Iterator[Tidied | Failed]:
+        """Merges the small files of every table and forgets snapshots older than `keep`."""
+        trino = self.trino
+        for namespace, table in sorted(
+            name
+            for space in self.catalog.list_namespaces()
+            for name in self.catalog.list_tables(space)
+        ):
+            name = f"{namespace}.{table}"
+            try:
+                # Whose load has died in the middle says so in its last commits.
+                if namespace == BRONZE and unfinished(LakeTable.existing(self.catalog, name)):
+                    continue
+                notes = NOTES if namespace == HISTORY else ()
+                yield tidy(self.catalog, trino, name, keep=keep, notes=notes)
+            except FAILURES as error:
+                yield Failed(name, error)
+
     def numbers(self, day: date) -> dict[datetime, dict[str, object]]:
         """The numbers of a day by the moments they were known at: every morning since, and now."""
         return numbers_of(self.trino, day)
@@ -277,6 +312,19 @@ class Lab:
 
     def check_history(self) -> HistoryReport:
         return check_history(self.catalog, self.contracts)
+
+    def freshness(self) -> Iterator[Freshness]:
+        """Of what comes from the sources, and at last of the warehouse's numbers."""
+        now = self.clock().now()
+        for contract in self.contracts.values():
+            if contract.fresh_within_hours is not None:
+                yield freshness(self.catalog, contract, now)
+        last = [day["known_at"] for day in last_days(self.trino, 1).values()]
+        yield Freshness("daily_numbers", max(last, default=None), now, NUMBERS_ALLOWED)
+
+    def volumes(self) -> list[Volume]:
+        """Of the last day that is over."""
+        return compare_with_usual(last_days(self.trino, DAYS_BEFORE + 1))
 
     def compare_with_truth(self) -> list[TruthCheck]:
         """On every morning on which every source was loaded."""

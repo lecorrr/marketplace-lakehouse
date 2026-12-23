@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import sys
 import time
 from collections.abc import Callable, Iterable, Sequence
@@ -16,7 +17,7 @@ from marketplace_lakehouse.compare import compare_loads
 from marketplace_lakehouse.config import load_settings
 from marketplace_lakehouse.contracts import SOURCES, load_contracts
 from marketplace_lakehouse.errors import LakehouseError
-from marketplace_lakehouse.lab import FAILURES, Failed, Lab
+from marketplace_lakehouse.lab import FAILURES, SHOP_FAILURES, Failed, Lab
 from marketplace_lakehouse.lake.bronze import POSITION, open_bronze
 from marketplace_lakehouse.loads.result import Loaded
 from marketplace_lakehouse.shop.profiles import PROFILES
@@ -38,18 +39,28 @@ def main(arguments: Sequence[str] | None = None) -> int:
     # This one has set a level of its own, and tells of every attempt.
     logging.getLogger("trino").setLevel(logging.WARNING)
     try:
-        return 0 if COMMANDS[options.command].run(options) else 1
+        well = COMMANDS[options.command].run(options)
+        sys.stdout.flush()
+    except BrokenPipeError:
+        # Whoever was reading has read enough, as `head` does. Python would complain once more when
+        # it closes its output.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return 1
     except FAILURES as error:
         print(f"mlh: {_explained(error)}", file=sys.stderr)
         return 1
+    return 0 if well else 1
 
 
 def _explained(error: Exception) -> str:
-    if isinstance(error, LakehouseError):
-        return str(error)
-    # The drivers do not say whose database it was. There is only one.
-    text = f"the shop's database: {str(error).strip()}"
-    return f"{text}\n`mlh prepare` creates what is missing" if "does not exist" in text else text
+    text = str(error).strip()
+    if isinstance(error, LakehouseError) or (isinstance(error, OSError) and error.filename):
+        return text
+    # The drivers do not say who it was that failed.
+    if isinstance(error, SHOP_FAILURES):
+        hint = "\n`mlh prepare` creates what is missing" if "does not exist" in text else ""
+        return f"the shop's database: {text}{hint}"
+    return f"the lake: {text}\n`docker compose ps` says what is running"
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -64,8 +75,13 @@ def _parser() -> argparse.ArgumentParser:
         parsers[name].add_argument("--profile", choices=PROFILES, default="small")
         parsers[name].add_argument("--seed", type=int, default=_SEED)
         parsers[name].add_argument("--start", type=_day, default=_START)
-    for name, days in (("advance", 1), ("demo", 7), ("compare", 7)):
-        parsers[name].add_argument("--days", type=_positive, default=days)
+    until = parsers["advance"].add_mutually_exclusive_group()
+    until.add_argument("--days", type=_positive, default=1)
+    until.add_argument(
+        "--to", type=_day, metavar="DAY", help="play until this day is over, if it is not yet"
+    )
+    for name in ("demo", "compare"):
+        parsers[name].add_argument("--days", type=_positive, default=7)
     for name in ("load", "build"):
         parsers[name].add_argument("source", choices=SOURCES, nargs="?", help="all when left out")
     for name in ("load", "build"):
@@ -76,14 +92,19 @@ def _parser() -> argparse.ArgumentParser:
     contracts = load_contracts().values()
     parsers["build"].add_argument(
         "--anew",
-        nargs="+",
-        default=[],
+        nargs="*",
         metavar="TABLE",
         choices=[contract.table for contract in contracts],
-        help="drop the history of these tables and make it again from everything loaded",
+        help="drop the history of these tables, or of all, and make it again from what was loaded",
     )
     parsers["dbt"].add_argument(
         "arguments", nargs=argparse.REMAINDER, help="such as `build` or `build --select dim_offers`"
+    )
+    parsers["upkeep"].add_argument(
+        "--keep-days",
+        type=_whole,
+        default=7,
+        help="forget snapshots older than this; with 0 make sure that nothing else is running",
     )
     parsers["numbers"].add_argument("day", type=_day, help="such as 2026-09-25")
     parsers["statements"].add_argument("seller", type=_positive, help="such as 20")
@@ -130,11 +151,15 @@ def _day(text: str) -> date:
         raise argparse.ArgumentTypeError(f"{text!r} is not like 2026-09-25") from error
 
 
-def _positive(text: str) -> int:
+def _whole(text: str, least: int = 0) -> int:
     number = int(text)
-    if number < 1:
-        raise argparse.ArgumentTypeError(f"{number} is not at least 1")
+    if number < least:
+        raise argparse.ArgumentTypeError(f"{number} is not at least {least}")
     return number
+
+
+def _positive(text: str) -> int:
+    return _whole(text, least=1)
 
 
 def _lab(_: argparse.Namespace) -> Lab:
@@ -157,8 +182,11 @@ def _open(options: argparse.Namespace) -> bool:
 
 def _advance(options: argparse.Namespace) -> bool:
     lab = _lab(options)
-    for _ in range(options.days):
+    days = options.days if options.to is None else lab.simulation.days_until(options.to)
+    for _ in range(days):
         report.print_day(lab.simulation.advance().truth)
+    if not days:
+        print(f"{options.to} is over already.")
     return True
 
 
@@ -169,7 +197,8 @@ def _load(options: argparse.Namespace) -> bool:
 
 def _build(options: argparse.Namespace) -> bool:
     lab = _lab(options)
-    lab.forget_history(options.anew)
+    if options.anew is not None:
+        lab.forget_history(options.anew or lab.contracts)
     sources = [options.source] if options.source else SOURCES
     return _each(lab.build(sources, live=options.live), report.print_built)
 
@@ -183,7 +212,7 @@ def _each[T](results: Iterable[T | Failed], tell: Callable[[T], None]) -> bool:
     well = True
     for result in results:
         if isinstance(result, Failed):
-            print(f"mlh: {result.source}: {_explained(result.error)}", file=sys.stderr)
+            print(f"mlh: {result.what}: {_explained(result.error)}", file=sys.stderr)
             well = False
         else:
             tell(result)
@@ -231,6 +260,20 @@ def _check_rejected(lab: Lab) -> bool:
     return acceptable
 
 
+def _check_freshness(lab: Lab) -> bool:
+    fresh = True
+    for table in lab.freshness():
+        report.print_freshness(table)
+        fresh = fresh and table.fresh
+    return fresh
+
+
+def _check_volumes(lab: Lab) -> bool:
+    volumes = lab.volumes()
+    report.print_volumes(volumes)
+    return all(volume.enough for volume in volumes)
+
+
 def _check_truth(lab: Lab) -> bool:
     checks = lab.compare_with_truth()
     report.print_truth(checks)
@@ -242,8 +285,16 @@ _CHECKS: dict[str, Callable[[Lab], bool]] = {
     "source": _check_source,
     "history": _check_history,
     "rejected": _check_rejected,
+    "freshness": _check_freshness,
+    "volumes": _check_volumes,
     "truth": _check_truth,
 }
+
+
+def _upkeep(options: argparse.Namespace) -> bool:
+    keep = timedelta(days=options.keep_days)
+    report.print_upkeep_title()
+    return _each(_lab(options).upkeep(keep=keep), report.print_tidied)
 
 
 def _numbers(options: argparse.Namespace) -> bool:
@@ -370,6 +421,7 @@ COMMANDS = {
     "build": Command(_build, "Bring the history up to date with what was loaded"),
     "dbt": Command(_dbt, "Run dbt with this project's settings, to bring the warehouse up to date"),
     "check": Command(_check, "Compare the lake with the contracts, the sources and the truth"),
+    "upkeep": Command(_upkeep, "Merge small files and forget old snapshots, in every table"),
     "numbers": Command(_numbers, "Show the numbers of a day, as known on every morning since"),
     "statements": Command(_statements, "Show what a seller was paid on every evening"),
     "at": Command(_at, "Show what there was in the shop at any moment"),

@@ -39,7 +39,10 @@ def test_dbt_that_is_not_installed(project: Path, settings: Settings) -> None:
 def test_it_is_told_where_everything_is(
     project: Path, settings: Settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    told = ("MLH_TRINO_HOST", "MLH_TRINO_PORT", "MLH_WAREHOUSE", "DBT_TARGET_PATH", "HOME")
+    told = (
+        *("MLH_TRINO_HOST", "MLH_TRINO_PORT", "MLH_WAREHOUSE", "DBT_TARGET_PATH"),
+        *("DBT_USE_COLORS", "HOME"),
+    )
     monkeypatch.setenv("HOME", "/home/somebody")
     install(project, "\n".join(['echo "$PWD $*" > told', *(f'echo "${n}" >> told' for n in told)]))
 
@@ -48,7 +51,7 @@ def test_it_is_told_where_everything_is(
     target = f"{project}/target/lake"
     assert (project / "told").read_text().splitlines() == [
         f"{project} --quiet build --select a b",
-        *("trino", "1234", "lake", target, "/home/somebody"),
+        *("trino", "1234", "lake", target, "False", "/home/somebody"),
     ]
 
 
@@ -64,7 +67,7 @@ def test_results_are_counted_and_complaints_passed_on(
     results_to = '"$DBT_TARGET_PATH"/run_results.json'
     install(
         project,
-        f'mkdir -p "$DBT_TARGET_PATH"\necho "$1" >&2\n'
+        f'mkdir -p "$DBT_TARGET_PATH"\necho "INFO:a.library:as always" >&2\necho "$1" >&2\n'
         f"[ $1 = fail ] || cp results.json {results_to}\n[ $1 = build ]",
     )
 

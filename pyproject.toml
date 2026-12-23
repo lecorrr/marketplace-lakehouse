@@ -1,7 +1,7 @@
 [project]
 name = "marketplace-lakehouse"
-version = "0.4.0"
-description = "Data platform for an online marketplace: PostgreSQL, Kafka events, a partner's API and files in Apache Iceberg on S3, a dbt warehouse on Trino, and any number as of any moment"
+version = "0.5.0"
+description = "Data platform for an online marketplace: PostgreSQL, Kafka events, a partner's API and files in Apache Iceberg on S3, a dbt warehouse on Trino, run by Airflow, and any number as of any moment"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -57,7 +57,7 @@ build-backend = "uv_build"
 line-length = 100
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "C90", "PL", "PT", "RET", "BLE", "S", "DTZ", "PTH", "T20", "PERF"]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "C90", "PL", "PT", "RET", "BLE", "S", "DTZ", "PTH", "T20", "PERF", "AIR"]
 # Magic numbers and local imports are judged case by case; Ukrainian text is intended.
 ignore = ["PLR2004", "PLC0415", "RUF001", "RUF002", "RUF003"]
 
@@ -70,14 +70,16 @@ max-args = 8
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "S105", "S106", "S603", "S608", "PLR0913"]
+"orchestration/tests/**" = ["S101", "S603", "S607"]
 "src/marketplace_lakehouse/cli.py" = ["T20"]
 "src/marketplace_lakehouse/report.py" = ["T20"]
 "benchmarks/**" = ["T20"]
+"scripts/**" = ["T20"]
 
 [tool.mypy]
 strict = true
 plugins = ["pydantic.mypy"]
-files = ["src", "services", "tests", "benchmarks"]
+files = ["src", "services", "tests", "benchmarks", "scripts"]
 mypy_path = ["src", "services/carrier/src", "tests"]
 explicit_package_bases = true
 

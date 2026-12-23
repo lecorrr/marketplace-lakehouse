@@ -12,14 +12,14 @@ price lists its sellers send as CSV and Excel files.
 From what was loaded the lake makes a history that can answer for any moment: what the offers cost
 at five past two last Friday, or which commission a report said on Monday and which one is right.
 From the history dbt makes the warehouse: the numbers of every day, a star schema, and the ledger
-that the sellers are paid from.
+that the sellers are paid from. Airflow runs it all every night, and says so when a night fails.
 
 The simulator knows what really happened on every day, so the lake is not checked against itself.
 Every row of the shop is compared with it, every click and every file is accounted for, and every
 day's orders, commission, visitors, deliveries and prices have to equal the truth, on each evening
 since.
 
-Three of the seven parts are complete, and most of two more. The [roadmap](#roadmap) has all of
+Five of the seven parts are complete, and most of a sixth. The [roadmap](#roadmap) has all of
 them.
 
 ## What was the commission on 26 September?
@@ -146,6 +146,54 @@ ran all the services. The history took in such a day, 810,000 rows, in 8 s and 1
 and dbt brought the warehouse up to date in less than a minute. What the shop looked like at some
 moment is known half a second after the question.
 
+## Every night
+
+```sh
+make airflow      # http://127.0.0.1:58088, where the DAG `marketplace` waits to be switched on
+```
+
+![33 nights in Airflow, one column for each](docs/airflow.png)
+
+Every column is a night. What is pink was skipped: three tasks have work only on Sundays, and the
+last one only when something has failed. In the red night a source was down. After all of them
+every table was equal to its source, and 11,060 of 11,060 numbers were right.
+
+At midnight in Kyiv the four sources are loaded side by side, the history is built, dbt brings the
+warehouse up to date, and the result is checked. The simulated shop opened in September, so
+Airflow first catches up with the calendar, one run for every day. After that there is one a
+night.
+
+- **No run is told what to load.** Every table knows how far it has come. A run that is three days
+  late takes in three days, one that is started twice changes nothing, and nobody has to know
+  which nights were missed.
+- **A backfill is a rebuild.** The DAG `rebuild` makes the history and the warehouse again from
+  what was loaded, and asks nothing of the sources. When something was known is part of what was
+  loaded, so a number that is invented today can be asked for as of any morning since September.
+- **Silence is noticed.** A load that finds nothing new is no failure. So a check looks at how old
+  the newest row of every busy table is, and another one compares the day with what is usual.
+- **The lake is kept in shape.** On Sundays small files are merged and old snapshots forgotten.
+  After a month without that a run of dbt took 30 s, and
+  [17 s](docs/decisions/0018-merging-files-loses-nothing.md) right after it. The files also say
+  how far each load has come, and a test makes sure that they still do.
+- **One message for a night that has failed**, however many of its tasks have. It goes to the
+  address in `MLH_ALERT_URL`, such as a chat in Telegram. On the last night of September the
+  delivery company's API was down. The other sources were loaded, the reports were there in the
+  morning, and this came:
+
+```
+marketplace has failed
+The run of 2026-10-01 00:00:
+
+load_carrier
+mlh: carrier: the carrier's API at http://carrier:8000 still fails after 6 attempts: ConnectError
+First: see who did not answer, and clear this task when it does again. Nothing is lost: the next
+load goes on where the last one ended.
+
+check_freshness
+  parcels           newest from 2026-09-29 23:56,  24.1 h old, 24.0 h allowed  LATE
+...
+```
+
 ## How it works
 
 ```mermaid
@@ -207,8 +255,8 @@ source, [docs/decisions](docs/decisions) why it is built this way, and
 
 ## Quick start
 
-Needs Docker with Compose 2.24 or newer, [uv](https://docs.astral.sh/uv/) and about 6 GB of free
-memory.
+Needs Docker 25 with Compose 2.24 or newer ones, [uv](https://docs.astral.sh/uv/), and about 6 GB
+of free memory, or 9 GB with Airflow.
 
 ```sh
 make install
@@ -216,6 +264,7 @@ make env          # .env with generated passwords
 make up           # PostgreSQL, the object store, the catalog, Kafka, Debezium, the API, Trino
 make demo         # a week of a small shop, loaded and built day by day and checked
 make compare      # its offers loaded in three ways
+make airflow      # the same services and Airflow, which goes on from there
 ```
 
 The demo ends with the checks, and with one day's numbers as they were known on the mornings after
@@ -262,6 +311,8 @@ row, the clicks and the sellers' files included.
   raced, transactions held open, tables emptied, the replication slot dropped, the topics deleted
   and files replaced while they are read. A warehouse that was made day by day has to be the same,
   row for row, as one that was made at once.
+- The DAGs have tests of their own in `make check`. They play whole nights with everything of
+  Airflow's but the scheduler: a good one, a Sunday, one without a source, one without any.
 - `mlh dbt build` runs 37 tests on the data, each before anything else is made from it. Another 13
   give the models a few rows written by hand: a rate announced and taken back, an offer that ends
   at midnight, the day in October that has 25 hours.
@@ -271,7 +322,9 @@ has to arrive at the same truth. Hypothesis sends the parsers whatever it can th
 rows through random lives of changes, deletions, stopped captures and repeated messages: at every
 moment, as known at any other, the history has to say what a plain list of events says.
 
-CI runs both, with the same Compose file, then the demo and the comparison.
+CI runs all of it with the same Compose file, then the demo and the comparison. Next to that it
+starts Airflow on a shop that has just opened, and lets it do two nights and a rebuild, which is
+`make nights`.
 
 ## Roadmap
 
@@ -282,20 +335,20 @@ CI runs both, with the same Compose file, then the demo and the comparison.
 | Click events, a delivery company's API, the sellers' price files                  | 0.2.0   |
 | 3. Storage: Iceberg on S3, partitioned by day                                     | 0.1.0   |
 | The history's partitions, chosen by measurement                                   | 0.3.0   |
-| Compaction, and old snapshots expired                                             | planned |
+| Compaction, and old snapshots expired                                             | 0.5.0   |
 | 4. History: any number as of any moment, "as we knew it then" against "as it was" | 0.3.0   |
 | 5. Warehouse: dbt models on Trino                                                 | 0.4.0   |
 | The same models on Amazon Redshift                                                | planned |
-| 6. Operations: Airflow, backfills, freshness and completeness checks, alerts      | next    |
-| 7. AWS with Terraform: S3, Glue and Redshift, created and destroyed by a command  | planned |
+| 6. Operations: Airflow, backfills, freshness and completeness checks, alerts      | 0.5.0   |
+| 7. AWS with Terraform: S3, Glue and Redshift, created and destroyed by a command  | next    |
 
 ## Limits
 
 - The shop and its data are invented. Volumes, prices and habits are plausible, not measured.
 - It is a lab on one machine: one Kafka broker, one database, no replicas, no TLS between
   services.
-- Every load, every build and every run of dbt adds files and snapshots, and nothing merges or
-  expires them yet. The time to plan a query grows with them.
+- Airflow runs its tasks in the container of its scheduler. That is one machine again, and a task
+  that needs more memory than it has would need another executor.
 - The states that sales have been in are made anew by every run of dbt, not added to. After five
   days of the full-size shop that is 62,000 rows and 4 s, and it grows with every day.
 - The history has what the loads have seen. A row that is read by watermark twice a day has at

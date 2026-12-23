@@ -1,6 +1,7 @@
 table = "orders"
 description = "Orders and where they stand. An order can pass through several states between two loads"
 load = "changes"
+fresh_within_hours = 12
 
 [columns]
 id = "bigint"

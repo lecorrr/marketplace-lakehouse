@@ -4,22 +4,25 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from itertools import zip_longest
 from typing import Any
 
 from marketplace_lakehouse.checks.contracts import ContractReport
+from marketplace_lakehouse.checks.freshness import Freshness
 from marketplace_lakehouse.checks.history import HistoryReport
 from marketplace_lakehouse.checks.rejected import RejectedShare
 from marketplace_lakehouse.checks.source import Comparison
 from marketplace_lakehouse.checks.truth import TruthCheck
+from marketplace_lakehouse.checks.volumes import Volume
 from marketplace_lakehouse.clock import KYIV
 from marketplace_lakehouse.compare import LoadOutcome
 from marketplace_lakehouse.contracts import TableContract
 from marketplace_lakehouse.dbt import DbtRun
 from marketplace_lakehouse.history.build import Built
 from marketplace_lakehouse.lake.tables import Contents, moment
+from marketplace_lakehouse.lake.upkeep import Tidied
 from marketplace_lakehouse.loads.result import Loaded
 from marketplace_lakehouse.shop.day import Truth
 from marketplace_lakehouse.sources.capture import Slot
@@ -121,6 +124,44 @@ def print_rejected(share: RejectedShare) -> None:
     )
     for reason, count in share.reasons[:_REASONS_SHOWN]:
         print(f"{'':<20}{count:>10,} {reason}")
+
+
+def print_freshness(table: Freshness) -> None:
+    allowed = f"{_hours(table.allowed)} allowed"
+    if table.newest is None or table.age is None:
+        print(f"  {table.table:<18}nothing yet, {allowed}  LATE")
+        return
+    print(
+        f"  {table.table:<18}newest from {in_kyiv(table.newest, '%Y-%m-%d %H:%M')}, "
+        f"{_hours(table.age):>7} old, {allowed}{'' if table.fresh else '  LATE'}"
+    )
+
+
+def _hours(time: timedelta) -> str:
+    return f"{time.total_seconds() / 3600:.1f} h"
+
+
+def print_volumes(volumes: list[Volume]) -> None:
+    if not volumes:
+        print("  too few days to say what is usual")
+    for volume in volumes:
+        print(
+            f"  {volume.name:<18}{volume.value:>10,} on {volume.day}, {volume.usual:,.0f} are usual"
+            f"{'' if volume.enough else '  TOO FEW'}"
+        )
+
+
+def print_upkeep_title() -> None:
+    print(f"  {'':<34}{'files':>16}{'MB':>24}{'snapshots':>18}")
+
+
+def print_tidied(tidied: Tidied) -> None:
+    before, after = tidied.before, tidied.after
+    print(
+        f"  {tidied.table:<34}{before.files:>7,} -> {after.files:>5,}"
+        f"{before.bytes / 1e6:>11,.2f} -> {after.bytes / 1e6:>9,.2f}"
+        f"{before.snapshots:>9,} -> {after.snapshots:>5,}"
+    )
 
 
 def print_truth(checks: list[TruthCheck]) -> None:

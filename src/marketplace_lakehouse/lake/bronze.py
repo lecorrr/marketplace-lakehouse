@@ -59,9 +59,10 @@ def bronze_tables(
 
 def unfinished(table: LakeTable) -> set[int]:
     """The commits of the last load, by their stamps, if it has not come to its end. One that needs
-    several commits says so in all but the last."""
-    of_the_load = takewhile(lambda note: UNFINISHED in note, table.notes())
-    return {int(note[STAMP_NOTE]) for note in of_the_load}
+    several commits says so in all but the last. Commits without a stamp are not from loads."""
+    of_loads = (note for note in table.notes() if STAMP_NOTE in note)
+    of_the_last = takewhile(lambda note: UNFINISHED in note, of_loads)
+    return {int(note[STAMP_NOTE]) for note in of_the_last}
 
 
 def loaded_to(table: LakeTable) -> datetime | None:

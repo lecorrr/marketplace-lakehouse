@@ -18,6 +18,15 @@ updates:
     groups:
       dbt:
         patterns: ["*"]
+  - package-ecosystem: uv
+    directory: /orchestration
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      airflow:
+        patterns: ["*"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
@@ -31,7 +40,7 @@ updates:
     cooldown:
       default-days: 7
   - package-ecosystem: docker
-    directory: /services/carrier
+    directories: [/services/carrier, /orchestration]
     schedule:
       interval: weekly
     cooldown:

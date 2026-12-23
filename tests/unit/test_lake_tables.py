@@ -81,8 +81,10 @@ def test_rows_are_counted_without_reading_them_all(open_table: Open) -> None:
     assert open_table().count(later) == 5
 
 
-def test_only_numbers_and_times_have_a_position(open_table: Open) -> None:
-    with pytest.raises(TypeError, match=r"price is decimal\(12, 2\)"):
+def test_only_numbers_days_and_times_have_a_position(open_table: Open) -> None:
+    with pytest.raises(
+        TypeError, match=r"price is decimal\(12, 2\), not a number, a day or a time"
+    ):
         open_table().position("price")
 
 
@@ -134,6 +136,27 @@ def test_commits_are_told_apart_by_their_stamps(open_stamped: Open) -> None:
     assert open_stamped().stamps_after(second) == {}
 
 
+def test_files_that_were_merged_have_the_same_stamps_and_position(
+    catalog: Catalog, open_stamped: Open
+) -> None:
+    for first, count in ((0, 2), (2, 3), (5, 1)):
+        open_stamped().append([rows(first, count)])
+    stamps = open_stamped().stamps_after(None)
+    after_the_first = open_stamped().stamps_after(min(stamps))
+
+    merged = catalog.load_table("bronze.offers")
+    merged.overwrite(merged.scan().to_arrow())
+
+    assert open_stamped().contents().files == 1
+    assert open_stamped().stamps_after(None) == stamps
+    assert [*stamps.values()] == [2, 3, 1]
+    assert open_stamped().stamps_after(min(stamps)) == after_the_first
+    assert open_stamped().stamps_after(max(stamps)) == {}
+    assert open_stamped().position("_offset") == 5
+    open_stamped().append([rows(6, 1)])
+    assert [*open_stamped().stamps_after(max(stamps)).values()] == [1]
+
+
 def test_a_clock_that_was_set_back_does_not_confuse_them(
     open_stamped: Open, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -156,6 +179,29 @@ def test_a_commit_can_leave_a_note(open_table: Open) -> None:
     open_table().append([rows(1, 1)])
 
     assert [note.get("mlh.built-to") for note in open_table().notes()] == [None, "8", "7"]
+
+
+def test_notes_can_be_said_again(open_table: Open) -> None:
+    def notes() -> list[dict[str, str]]:
+        return [
+            {name: text for name, text in note.items() if name.startswith("mlh.")}
+            for note in open_table().notes()
+        ]
+
+    open_table().append([rows(0, 1)], {"mlh.built-to": "7", "mlh.log-to": "3"})
+    open_table().append([rows(1, 1)], {"mlh.built-to": "8"})
+    open_table().append([rows(2, 1)])
+    names = ("mlh.built-to", "mlh.log-to", "mlh.other")
+
+    open_table().renew_notes(names)
+
+    assert notes()[0] == {"mlh.built-to": "8", "mlh.log-to": "3"}
+    assert open_table().read("id").num_rows == 3
+    # Not when the last commit has them all, nor when there are none.
+    before = notes()
+    open_table().renew_notes(names)
+    open_table().renew_notes(["mlh.other"])
+    assert notes() == before
 
 
 def test_rows_are_replaced_and_added_in_one_commit(open_table: Open) -> None:

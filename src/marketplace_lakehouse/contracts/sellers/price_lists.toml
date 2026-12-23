@@ -5,6 +5,7 @@ key = "product_id"
 changed_at = "list_date"
 one_file_per = ["seller_id", "list_date"]
 rejected_share_allowed = 0.05
+fresh_within_hours = 12
 
 [columns]
 seller_id = "bigint"

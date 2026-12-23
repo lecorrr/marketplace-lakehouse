@@ -1,6 +1,16 @@
-# Only what services/carrier/Dockerfile copies.
+# Only what the two Dockerfiles copy.
 *
 !pyproject.toml
 !uv.lock
+!README.md
+!LICENSE
+!src
 !services
+!warehouse
+!orchestration
+**/.*_cache
+**/.venv
 **/__pycache__
+orchestration/tests
+warehouse/logs
+warehouse/target

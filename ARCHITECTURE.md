@@ -12,12 +12,12 @@ and the lint-imports step of `make check` enforces that.
 | `compare`   | one table loaded in three ways, in a shop and a warehouse of its own                                                   |
 | `lab`       | wires the sources and the lake together from the settings                                                              |
 | `loads`     | what is loaded, from where to where, and in which order                                                                |
-| `checks`    | the lake against the contracts, the sources and the truth                                                              |
+| `checks`    | the lake against the contracts, the sources, the truth, the clock and what is usual                                    |
 | `shop`      | the marketplace: its schema and roles, and the simulator that plays it and the world around it                         |
 | `history`   | every version of every row, made from what was loaded, and the shop as of any moment                                   |
 | `marts`     | asks the warehouse for the daily numbers                                                                               |
 | `sources`   | reading: PostgreSQL, Kafka, Kafka Connect, the delivery company's API, the inbox; and turning what they give into rows |
-| `lake`      | Iceberg: the catalog, tables that know how far they are loaded, and Trino over them                                    |
+| `lake`      | Iceberg: the catalog, tables that know how far they are loaded, their upkeep, and Trino over them                      |
 | `dbt`       | runs dbt with the platform's settings                                                                                  |
 | `config`    | settings from the environment and `.env`                                                                               |
 | `clock`     | what time it was in the shop when something happened here                                                              |
@@ -30,6 +30,9 @@ history or a warehouse, and `history` knows no source: it reads what was loaded 
 
 `warehouse` is the dbt project, with an environment of its own. What a number means is written
 there and nowhere in the Python code.
+
+`orchestration` has the DAGs for Airflow, with an environment and an image of their own. They
+start `mlh` commands and import nothing from the platform.
 
 `services/carrier` is the delivery company's API, standing in for a partner's service. It has its
 own package and image, and the platform and it share nothing but HTTP. Its records are in a schema
@@ -185,6 +188,48 @@ how to get from one to the other, and there Trino and Redshift get different SQL
 **Trino** has a catalog for every warehouse, with the same name. `mlh prepare` and `mlh dbt`
 create it when it is not there, because Trino keeps its catalogs in its container.
 
+## Nights: what Airflow does
+
+```mermaid
+flowchart LR
+    play[play_the_day] --> l1[load_shop] --> b1[build_shop] --> warehouse[warehouse: dbt build]
+    play --> l2[load_storefront] --> b2[build_storefront] --> warehouse
+    play --> l3[load_carrier] --> b3[build_carrier] --> warehouse
+    play --> l4[load_sellers] --> b4[build_sellers] --> warehouse
+    warehouse --> checks[check_contracts, _rejected, _freshness, _volumes, _truth]
+    warehouse --> sundays[on Sundays: check_source, check_history, upkeep]
+    checks & sundays --> watcher[nothing_has_failed]
+```
+
+`marketplace` has a run at every midnight in Kyiv since the end of the shop's first day, and never
+two at once. `play_the_day` stands in for the shop, which in real life lives by itself. Every
+other task takes in whatever is new, so a run means "now" and not "that day"
+([decision 15](docs/decisions/0015-no-run-is-told-what-to-load.md)).
+
+- `warehouse` begins when all sources are done and at least one of them has worked. Everything
+  else waits for all that comes before it.
+- `nothing_has_failed` follows every task and fails the run if any of them has. When a run has
+  failed, one message says what, why and what to do first. The first steps are in
+  `first_steps.py`, and Airflow shows them with each task.
+- A command tries again after 1, 2 and 4 minutes. A check does not, because it would say the same.
+- The pool `lake` has four slots, and a task takes one of them. dbt, the upkeep and the rebuild
+  take all four: two runs of dbt at once could write the same rows twice.
+- `rebuild` is started by hand, with the names of some tables or none for all. It makes their
+  history and then the whole warehouse again.
+
+`make airflow` starts Airflow's API server, scheduler and DAG processor with a database of their
+own. The tasks run in the scheduler's container, which has the image with the three environments,
+the DAGs and the platform. The first start opens a small shop if there is none.
+
+## Upkeep
+
+`mlh upkeep` goes through every table of every layer: Trino merges the small files of a partition,
+forgets snapshots older than seven days and deletes files that nothing refers to and that are
+older than a day. In between, the notes that tell how far a build has come are said again in a
+commit of their own. A bronze table whose last load has not come to its end is left alone.
+[Decision 18](docs/decisions/0018-merging-files-loses-nothing.md) says why nothing depends on how
+the rows are spread over files.
+
 ## Two clocks
 
 The simulator plays a day in a few seconds and dates its rows with the day it plays. A commit, a
@@ -265,7 +310,11 @@ that failed and exits with 1. The next load starts where the last good one ended
 
 The API wants a key. Passwords and keys are generated by `make env`, never have defaults, and
 reach Debezium through its environment instead of the connector's configuration. All ports are
-published on 127.0.0.1.
+published on 127.0.0.1, Airflow's too, and for that reason it asks nobody to sign in.
+
+Airflow's container has all of `.env`, because it also prepares the simulated shop and plays it.
+For a real shop it would have the passwords of `lake_reader` and `lake_cdc`, the store's keys and
+the API's, and nothing that can write to the shop.
 
 The clicks carry an address and a browser's name, the parcels the name and the phone number of
 whoever gets them. The contracts list them under `not_shared` and they are never put into a row.
@@ -317,3 +366,5 @@ empty in the rows and versions from before.
 3. Write the load in `loads`. It must find out from the table alone what is left to load.
 4. Wire it into `Lab.load` and `Lab.compare_with_sources`. The history needs nothing, unless it is
    a new kind of load.
+5. Add its name to `SOURCES` in `orchestration/dags/marketplace.py`. If something comes from it
+   all the time, say in the contract how old the newest row may be (`fresh_within_hours`).

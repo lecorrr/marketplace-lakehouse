@@ -1,0 +1,7 @@
+{
+  "lake": {
+    "slots": 4,
+    "description": "What works in the lake at once. Who needs it for itself takes all the slots",
+    "include_deferred": false
+  }
+}

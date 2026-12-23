@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 from datetime import date
 
 import psycopg
@@ -53,6 +56,8 @@ def test_a_day_is_played_loaded_built_and_checked(mlh: Run) -> None:
     assert "versions of rows, none overlap\n" in output
     # 20 numbers of the first day and of the second, known when the second was over.
     assert "40 of 40 numbers are right, asked at each of 1 midnights" in output
+    assert output.count(" h allowed\n") == 7
+    assert "too few days to say what is usual" in output
     code, output, _ = mlh("status")
     assert code == 0
     assert f"mlh {__version__}" in output
@@ -61,10 +66,17 @@ def test_a_day_is_played_loaded_built_and_checked(mlh: Run) -> None:
     assert output.count("up to offset ") == 3
 
 
+def test_a_day_that_is_over_is_not_played_again(mlh: Run) -> None:
+    code, output, _ = mlh("advance", "--to", "2026-09-25")
+    assert code == 0
+    assert [line.split()[0] for line in output.splitlines()] == ["2026-09-25"]
+
+    assert mlh("advance", "--to", "2026-09-25")[:2] == (0, "2026-09-25 is over already.\n")
+
+
 def test_a_source_that_is_down_does_not_keep_the_others_from_loading(
     mlh: Run, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    mlh("advance")
     monkeypatch.setenv("MLH_CARRIER_URL", "http://127.0.0.1:9")
     monkeypatch.setenv("MLH_CARRIER_ATTEMPTS", "1")
 
@@ -118,7 +130,40 @@ def test_a_history_made_anew_is_the_same(mlh: Run, lab: Lab) -> None:
     new = {line.split()[0]: line.split()[1] for line in output.splitlines()}
     assert {table for table, added in new.items() if added != "0"} == before.keys()
     assert {table: versions(table) for table in before} == before
+    code, output, _ = mlh("build", "--anew")
+    assert code == 0
+    # Nothing has been sent back yet.
+    assert [line.split()[0] for line in output.splitlines() if " 0 new" in line] == ["returns"]
+    assert {table: versions(table) for table in before} == before
     assert mlh("check", "history")[0] == 0
+
+
+def test_the_lake_is_tidied(mlh: Run, lab: Lab) -> None:
+    code, output, complaint = mlh("upkeep", "--keep-days", "0")
+
+    assert (code, complaint) == (0, "")
+    title, *tables = output.splitlines()
+    assert title.split() == ["files", "MB", "snapshots"]
+    assert {line.split()[0] for line in tables} >= {
+        "bronze.offers",
+        "history.offers",
+        "marts.daily_numbers",
+    }
+    assert mlh("load")[0] == 0
+    assert mlh("build")[0] == 0
+    assert mlh("check", "history")[0] == 0
+
+
+def test_whoever_has_read_enough_can_leave(variables: dict[str, str]) -> None:
+    command = [sys.executable, "-m", "marketplace_lakehouse.cli", "check", "contracts"]
+    with subprocess.Popen(
+        command, env=os.environ | variables, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+    ) as process:
+        assert process.stdout is not None
+        process.stdout.close()
+        assert process.stderr is not None
+        assert process.stderr.read() == b""
+    assert process.returncode == 1
 
 
 def test_the_numbers_of_a_day_as_they_were_known(mlh: Run) -> None:

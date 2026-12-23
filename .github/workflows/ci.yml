@@ -56,6 +56,29 @@ jobs:
         if: always()
         run: make clean
 
+  # Airflow's scheduler on a shop that has just opened: two nights, a rebuild, and every check.
+  airflow:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+      - run: uv sync --locked
+      - run: make env
+      - run: make airflow
+      - run: make nights
+      - name: Service logs
+        if: failure()
+        run: docker compose --profile airflow logs --no-color --tail 300
+      - name: Stop the services
+        if: always()
+        run: make clean
+
   audit:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -73,6 +96,8 @@ jobs:
             --output-file "$RUNNER_TEMP/requirements.txt"
           uv export --locked --project warehouse --format requirements-txt \
             --output-file "$RUNNER_TEMP/requirements-dbt.txt"
+          uv export --locked --project orchestration --no-default-groups \
+            --format requirements-txt --output-file "$RUNNER_TEMP/requirements-airflow.txt"
           for requirements in "$RUNNER_TEMP"/requirements*.txt; do
             uvx --from pip-audit==2.10.1 pip-audit --disable-pip --progress-spinner off \
               --requirement "$requirements"

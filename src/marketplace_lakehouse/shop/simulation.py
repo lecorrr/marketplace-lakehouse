@@ -98,6 +98,11 @@ class Simulation:
             connection.commit()
         return day
 
+    def days_until(self, day: date) -> int:
+        """How many days have to be played until this one is over."""
+        progress = self.progress()
+        return max((day - progress.start).days + 1 - progress.days, 0)
+
     def replay(self) -> Market:
         """What really happened so far, played again in memory."""
         progress = self.progress()

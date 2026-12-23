@@ -90,6 +90,14 @@ def test_a_day_on_every_morning_since(lab: Lab) -> None:
     assert lab.numbers(START - timedelta(days=1)) == {}
 
 
+def test_the_last_day_is_as_full_as_the_others(lab: Lab) -> None:
+    volumes = lab.volumes()
+
+    assert {"offers", "visitors"} <= {volume.name for volume in volumes}
+    assert {volume.day for volume in volumes} == {START + timedelta(days=DAYS - 1)}
+    assert [volume for volume in volumes if not volume.enough] == []
+
+
 def test_the_ledger_has_met_everything_that_can_happen_to_a_sale(lab: Lab) -> None:
     reasons = lab.trino.query("SELECT DISTINCT reason FROM marts.sales_ledger")
 
@@ -139,6 +147,7 @@ def test_a_history_with_a_gap_is_refused(lab: Lab) -> None:
         lab.run_dbt("build")
     with pytest.raises(LakeError, match="the warehouse is behind the lake"):
         lab.compare_with_truth()
+    assert [table.table for table in lab.freshness() if not table.fresh] == ["daily_numbers"]
 
     assert [*lab.build()]
     # A load that comes later than everything in the history is no gap.

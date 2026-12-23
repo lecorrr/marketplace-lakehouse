@@ -4,6 +4,7 @@ load = "events"
 key = "event_id"
 changed_at = "happened_at"
 rejected_share_allowed = 0.01
+fresh_within_hours = 6
 
 [columns]
 event_id = "text"

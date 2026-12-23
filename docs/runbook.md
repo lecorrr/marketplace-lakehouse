@@ -8,6 +8,63 @@ the delivery company's API.
 A load that could not read one source has loaded the others. `uv run mlh load carrier` tries a
 single one again; the names are `shop`, `storefront`, `carrier` and `sellers`.
 
+## A message says that `marketplace has failed`
+
+It names the tasks that have failed, what each of them said, and what to do first. The address at
+the end opens the night in Airflow, where every red square has the whole log.
+
+When the cause is gone, clear the failed tasks there together with what comes after them, and the
+night goes on. No command does its work twice, so that is safe at any time. It is also safe to do
+nothing: the next night takes in what this one could not, and only the red square stays. Without
+Airflow the same commands do the same work:
+
+```sh
+uv run mlh load
+uv run mlh build
+uv run mlh dbt build
+uv run mlh check
+```
+
+Switch the DAG off while you work by hand. Two runs of dbt at once could write the same rows
+twice, and only inside Airflow does one wait for the other.
+
+## Nothing was loaded and no message has come
+
+Then Airflow itself is down, or the DAG is switched off. The first command shows what is running,
+the second one what Airflow says about its parts:
+
+```sh
+docker compose --profile airflow ps
+curl http://127.0.0.1:58088/api/v2/monitor/health
+```
+
+Whoever is down cannot say so. On a server something outside of it should ask that address every
+few minutes.
+
+If the messages do not arrive, `MLH_ALERT_URL` in `.env` is missing or wrong. For Telegram it is
+`tgram://<bot token>/<chat id>`: @BotFather makes a bot and gives its token, and after a first
+message to the bot `https://api.telegram.org/bot<bot token>/getUpdates` shows the chat's id. Every
+other address that Apprise knows will do as well. After a change run `make airflow`. This sends a
+message without waiting for a failure:
+
+```sh
+docker compose exec airflow-scheduler sh -c 'apprise --title Test --body "It works" "$MLH_ALERT_URL"'
+```
+
+## `LATE` in `mlh check freshness`
+
+The newest row of a table is older than its contract allows, and no load has failed: the source
+has nothing newer. Ask whoever runs it. For the clicks that may be the site itself, for the price
+lists the sellers' uploads, and `daily_numbers` is late when dbt has not run. If the source is
+right and quieter than expected, `fresh_within_hours` in the contract is wrong.
+
+## `TOO FEW` in `mlh check volumes`
+
+The last day has less than half of what is usual. `uv run mlh check source` compares the lake with
+the sources, row by row. If both have the same, the day was like that, and those who read the
+reports should know why. If the lake has less, the check names the table, and `left over` below
+says how to load each kind again.
+
 ## `the shop no longer has the changes after the last capture`
 
 Or `change capture failed: ... no longer available`. The replication slot is lost or was dropped.
@@ -90,6 +147,39 @@ matter how much there is or how late it runs: since when something was known goe
 
 `the last load is still running or was interrupted`: a build does not start from half a load. Wait
 for it, or finish it with `uv run mlh load`, and build again.
+
+## `has rows and no note of how far it was built`
+
+Something other than `mlh upkeep` has merged or expired the table's snapshots, and the note went
+with them. The build does not guess. It makes the table again from everything that was loaded:
+
+```sh
+uv run mlh build --anew offers
+```
+
+## A rule has changed, or a number is new
+
+The rows that were loaded stay as they are, and the history and the warehouse are made from them
+again, with every morning since the first. In Airflow that is the DAG `rebuild`, which waits until
+it has the lake for itself. By hand:
+
+```sh
+uv run mlh build --anew                   # or only some: --anew offers orders
+uv run mlh dbt build --full-refresh
+uv run mlh check truth
+```
+
+## The lake grows, or queries take longer every week
+
+Every load adds files and snapshots. On Sundays Airflow merges and expires them. This does it now,
+and prints what there was before and after:
+
+```sh
+uv run mlh upkeep
+```
+
+It keeps the snapshots of the last seven days, so the files they need go a week later. A table
+that is missing in the list has a load that was interrupted; finish it with `uv run mlh load`.
 
 ## `the warehouse is behind the lake`
 

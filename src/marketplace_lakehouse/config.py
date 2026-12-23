@@ -65,6 +65,12 @@ class Settings(BaseSettings):
     # Where sellers put their price lists: a bucket of its own in the same store.
     inbox_bucket: str = "inbox"
 
+    # Airflow, which runs `mlh` every night, and whom it tells when that has failed.
+    airflow_db_password: SecretStr
+    airflow_secret_key: SecretStr
+    airflow_jwt_secret: SecretStr
+    alert_url: SecretStr | None = None
+
     @property
     def clicks_topic(self) -> str:
         return f"{self.shop_database}.clicks"

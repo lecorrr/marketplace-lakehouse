@@ -13,6 +13,44 @@ x-service: &service
   restart: unless-stopped
   logging: *logging
 
+# Airflow's parts have the same image and settings.
+x-airflow: &airflow
+  <<: *service
+  profiles: [airflow]
+  image: marketplace-lakehouse/airflow:0.5.0
+  # It is built here, by airflow-setup. Whatever has this name in a registry is not ours.
+  pull_policy: never
+  env_file: .env
+  environment:
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg://postgres:${MLH_AIRFLOW_DB_PASSWORD:?run make env}@airflow-db:5432/airflow
+    AIRFLOW__API__BASE_URL: http://127.0.0.1:58088
+    AIRFLOW__API__SECRET_KEY: ${MLH_AIRFLOW_SECRET_KEY:?run make env}
+    AIRFLOW__API_AUTH__JWT_SECRET: ${MLH_AIRFLOW_JWT_SECRET:?run make env}
+    AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-api:8080/execution/
+    # Nobody has to sign in: the port is published on the loopback address.
+    AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS: "true"
+    AIRFLOW__CORE__PARALLELISM: 4
+    # The DAGs are part of the image, so there is no need to read them every half a minute.
+    AIRFLOW__DAG_PROCESSOR__MIN_FILE_PROCESS_INTERVAL: 600
+    # In here the services have other addresses than on the host.
+    MLH_SHOP_HOST: shop-db
+    MLH_SHOP_PORT: 5432
+    MLH_S3_ENDPOINT: http://object-store:8333
+    MLH_CATALOG_URL: http://catalog:8181
+    MLH_TRINO_HOST: trino
+    MLH_TRINO_PORT: 8080
+    MLH_KAFKA_BOOTSTRAP: kafka:9092
+    MLH_CONNECT_URL: http://connect:8083
+    MLH_CARRIER_URL: http://carrier:8000
+  volumes: ["airflow-logs:/opt/airflow/logs"]
+  read_only: true
+  # Airflow's own settings and what dbt has understood of its project are written on every start.
+  tmpfs:
+    - /tmp
+    - /opt/airflow:uid=10002,gid=10002
+    - /app/warehouse/target:uid=10002,gid=10002
+  cap_drop: [ALL]
+
 services:
   # The marketplace's own database. In real life it belongs to another team.
   shop-db:
@@ -42,7 +80,7 @@ services:
   # The lake: files in an S3 store, and a catalog that knows which files are a table.
   object-store:
     <<: *service
-    image: chrislusf/seaweedfs:4.57
+    image: chrislusf/seaweedfs:4.58
     command:
       - server
       - -ip=object-store
@@ -53,6 +91,9 @@ services:
       # It has a table catalog of its own; the lake uses the one below.
       - -s3.port.iceberg=0
       - -s3.port.lance=0
+      # It keeps the files in volumes, and every bucket wants seven to begin with. By itself it has
+      # one for each gigabyte that is free, and with twenty of them a second bucket stays empty.
+      - -volume.max=200
     configs:
       - source: s3-identities
         target: /etc/seaweedfs/s3.json
@@ -68,7 +109,7 @@ services:
   # Without this the store answers before a file is on the disk, and a power cut can leave a table
   # that points at files nobody saved.
   object-store-setup:
-    image: chrislusf/seaweedfs:4.57
+    image: chrislusf/seaweedfs:4.58
     entrypoint: ["/bin/sh", "-c"]
     command:
       # The shell exits with 0 whatever happens, so look at what it says.
@@ -252,6 +293,78 @@ services:
       retries: 40
     mem_limit: 256m
 
+  # Airflow, which runs it all every night. Only with the profile: `make airflow`.
+  airflow-db:
+    <<: *service
+    profiles: [airflow]
+    image: postgres:18
+    environment:
+      POSTGRES_DB: airflow
+      POSTGRES_PASSWORD: ${MLH_AIRFLOW_DB_PASSWORD:?run make env}
+    volumes: ["airflow-db:/var/lib/postgresql"]
+    healthcheck: *postgres-healthcheck
+    mem_limit: 512m
+
+  airflow-setup:
+    <<: *airflow
+    build:
+      context: .
+      dockerfile: orchestration/Dockerfile
+    pull_policy: build
+    entrypoint: ["bash", "-euc"]
+    command:
+      - |
+        airflow db migrate
+        airflow pools import /app/orchestration/pools.json
+        # The first time there is no shop yet.
+        mlh status > /dev/null 2>&1 || { mlh prepare && mlh open; }
+    depends_on:
+      airflow-db: &healthy
+        condition: service_healthy
+      shop-db: *healthy
+      catalog: *healthy
+      trino: *healthy
+      connect: *healthy
+    restart: "no"
+
+  airflow-api:
+    <<: *airflow
+    command: ["api-server"]
+    ports: ["127.0.0.1:58088:8080"]
+    depends_on: &airflow-ready
+      airflow-setup:
+        condition: service_completed_successfully
+    healthcheck: &airflow-healthcheck
+      test: ["CMD", "python", "/app/orchestration/healthy.py", "metadatabase"]
+      start_period: 3m
+      start_interval: 3s
+      interval: 30s
+      timeout: 10s
+    mem_limit: 1g
+
+  # It also runs the tasks.
+  airflow-scheduler:
+    <<: *airflow
+    command: ["scheduler"]
+    depends_on:
+      <<: *airflow-ready
+      airflow-api: *healthy
+    healthcheck:
+      <<: *airflow-healthcheck
+      test: ["CMD", "python", "/app/orchestration/healthy.py", "scheduler"]
+    mem_limit: 4g
+
+  airflow-dag-processor:
+    <<: *airflow
+    command: ["dag-processor"]
+    depends_on:
+      <<: *airflow-ready
+      airflow-api: *healthy
+    healthcheck:
+      <<: *airflow-healthcheck
+      test: ["CMD", "python", "/app/orchestration/healthy.py", "dag_processor"]
+    mem_limit: 1g
+
 configs:
   s3-identities:
     content: |
@@ -297,3 +410,5 @@ volumes:
   object-store:
   catalog-db:
   kafka:
+  airflow-db:
+  airflow-logs:

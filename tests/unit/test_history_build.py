@@ -132,6 +132,26 @@ def test_an_interrupted_load_is_not_built_from(catalog: Catalog) -> None:
     assert build_history(catalog, OFFERS, Clock()).added == 2
 
 
+def test_nor_is_one_with_another_commit_on_top(catalog: Catalog) -> None:
+    load(catalog, OFFERS, [offer(1, 10, 1)], **{UNFINISHED: "true"})
+    table = catalog.load_table("bronze.offers")
+    table.append(table.schema().as_arrow().empty_table())
+
+    with pytest.raises(LakeError, match="still running or was interrupted"):
+        build_history(catalog, OFFERS, Clock())
+
+
+def test_a_history_that_has_lost_its_notes_is_not_built_on(catalog: Catalog) -> None:
+    load(catalog, OFFERS, [offer(1, 10, 1)])
+    build_history(catalog, OFFERS, Clock())
+    table = catalog.load_table("history.offers")
+    table.overwrite(table.scan().to_arrow())
+    table.maintenance.expire_snapshots().older_than(datetime.now(UTC)).commit()
+
+    with pytest.raises(LakeError, match=r"no note of how far .* `mlh build --anew offers` makes"):
+        build_history(catalog, OFFERS, Clock())
+
+
 def test_a_table_that_was_set_aside_still_counts(catalog: Catalog) -> None:
     load(catalog, OFFERS, [offer(1, 10, 1), offer(2, 20, 1)])
     build_history(catalog, OFFERS, Clock())

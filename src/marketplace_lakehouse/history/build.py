@@ -39,6 +39,7 @@ from marketplace_lakehouse.lake.tables import STAMP, LakeTable, moment
 # place in the shop's log.
 _BUILT_TO = "mlh.built-to"
 _LOG_TO = "mlh.log-to"
+NOTES = (_BUILT_TO, _LOG_TO)
 
 # There are more clicks than anything else, and they do not depend on one another.
 ROWS_AT_ONCE = 1_000_000
@@ -105,6 +106,11 @@ def _steps(
     """From where to where to read, as stamps of bronze commits: all at once, or for events in
     parts of a size that fits into memory."""
     noted = _noted(table, _BUILT_TO)
+    if noted is None and table.contents().rows:
+        raise LakeError(
+            f"{table.name} has rows and no note of how far it was built. "
+            f"`mlh build --anew {contract.table}` makes it again"
+        )
     commits = sorted(
         (stamp, rows) for part in loaded for stamp, rows in part.stamps_after(noted).items()
     )

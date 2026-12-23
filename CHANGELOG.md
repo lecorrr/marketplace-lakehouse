@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.5.0 (2026-12-23)
+
+Every night: Airflow runs it all, says when a night has failed, and the lake is kept in shape.
+
+- `make airflow` starts Airflow 3.4 with the DAG `marketplace`. At midnight in Kyiv the four
+  sources are loaded and built side by side, dbt brings the warehouse up to date, and the result
+  is checked. First it catches up with the calendar, one run for every day since the shop opened.
+- A source that is down does not keep the others out of the reports. The night fails all the same,
+  and one message says what has failed, why, and what to do first. `MLH_ALERT_URL` says where the
+  message goes, such as to a chat in Telegram.
+- The DAG `rebuild` makes the history and the warehouse again from what was loaded, after a rule
+  has changed. `mlh build --anew` without a name does that for the history of every table.
+- `mlh check freshness` fails when the newest row of a table is older than its contract allows,
+  and `mlh check volumes` when a day has less than half of what is usual.
+- `mlh upkeep` merges small files, forgets snapshots older than a week and deletes what no
+  snapshot needs. Airflow does it on Sundays.
+- `mlh advance --to <day>` plays the shop until that day is over, and nothing if it is over.
+- When the store or the catalog does not answer, every command says so in a line. A query gives up
+  after a quarter of a minute without the store, and no longer after minutes.
+- SeaweedFS is 4.58, and no longer needs some twenty free gigabytes before it takes files for a
+  second bucket.
+
+`.env` needs three more settings, which `make env` adds. A shop opened by 0.3.0 or 0.4.0 can stay
+open, and Airflow goes on with it.
+
 ## 0.4.0 (2026-12-23)
 
 The warehouse: dbt models on Trino, kept like a ledger.

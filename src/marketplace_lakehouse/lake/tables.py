@@ -3,7 +3,8 @@
 A load asks the table for its position, reads everything after it from the source, and appends it.
 The position is not stored anywhere: it is the largest value of a column in the table's own rows,
 read from the statistics Iceberg keeps for every file. Where no column can say it, a commit carries
-it as a note. Rows and position cannot disagree, whatever moment a load dies at.
+it as a note. Rows and position cannot disagree, whatever moment a load dies at, and merging files
+changes neither.
 
 That holds only if nobody writes between the question and the answer. An Iceberg commit names the
 snapshot it is based on, and the catalog refuses it when the table has moved on. By default
@@ -161,30 +162,34 @@ class LakeTable:
                     update.add_column(field.name, _iceberg_type(field.type))
 
     def position(self, column: str) -> int | None:
-        """The largest value of a number or time column; times are microseconds since 1970."""
-        return max((largest for _, largest in self._largest(column)), default=None)
+        """The largest value of a number, day or time column. Days are counted from 1970, and times
+        in microseconds from then."""
+        return max((largest for _, _, largest in self._bounds(column)), default=None)
 
     def positions(self, column: str, per: str) -> dict[int, int]:
         """The largest value of `column` for each value of `per`, which the table is partitioned
         by. A file then holds one value of it, and compaction cannot mix them."""
         names = [field.name for field in self._table.spec().fields]
         positions: dict[int, int] = {}
-        for file, largest in self._largest(column):
+        for file, _, largest in self._bounds(column):
             group = int(file.partition[names.index(per)])
             positions[group] = max(largest, positions.get(group, largest))
         return positions
 
-    def _largest(
+    def _bounds(
         self, column: str, where: BooleanExpression | None = None
-    ) -> Iterator[tuple[DataFile, int]]:
+    ) -> Iterator[tuple[DataFile, int, int]]:
+        """The smallest and the largest value in every file."""
         field = self._table.schema().find_field(column)
-        if not isinstance(field.field_type, (LongType, TimestamptzType)):
-            raise TypeError(f"{column} is {field.field_type}, not a number or a time")
+        type_ = field.field_type
+        if not isinstance(type_, (LongType, DateType, TimestamptzType)):
+            raise TypeError(f"{column} is {type_}, not a number, a day or a time")
         for task in self._table.scan(row_filter=where or AlwaysTrue()).plan_files():
-            bound = (task.file.upper_bounds or {}).get(field.field_id)
-            if bound is None:
+            smallest = (task.file.lower_bounds or {}).get(field.field_id)
+            largest = (task.file.upper_bounds or {}).get(field.field_id)
+            if smallest is None or largest is None:
                 raise LakeError(f"{self.name}: no statistics for {column} in {task.file.file_path}")
-            yield task.file, int(from_bytes(field.field_type, bound))
+            yield task.file, int(from_bytes(type_, smallest)), int(from_bytes(type_, largest))
 
     def append(self, parts: Iterable[pa.Table], note: Mapping[str, str] = _NO_NOTE) -> int:
         """Appends all parts in one commit, or none of them. Returns the number of rows.
@@ -228,6 +233,18 @@ class LakeTable:
             before = snapshot.parent_snapshot_id
             snapshot = None if before is None else self._table.snapshot_by_id(before)
 
+    def renew_notes(self, names: Iterable[str]) -> None:
+        """Whoever merges files commits too, and knows nothing of our notes. This says the last ones
+        of these names again, so that the commits that had them can be forgotten."""
+        wanted = {
+            name: next((notes[name] for notes in self.notes() if name in notes), None)
+            for name in names
+        }
+        noted = {name: text for name, text in wanted.items() if text is not None}
+        if noted.items() - next(self.notes(), {}).items():
+            with self._commit() as transaction:
+                transaction.append(self._schema.empty_table(), snapshot_properties=noted)
+
     def _agreed(self, part: pa.Table) -> pa.Table:
         return part.select(self._schema.names).cast(self._schema)
 
@@ -241,9 +258,16 @@ class LakeTable:
         """The commits since that one, as the stamp of each and how many rows it brought."""
         rows: Counter[int] = Counter()
         where = None if stamp is None else GreaterThan(term=STAMP, value=moment(stamp))
-        for file, largest in self._largest(STAMP, where):
+        for file, smallest, largest in self._bounds(STAMP, where):
+            if smallest < largest:
+                # The rows of several commits have been merged into this file.
+                return self._stamps_in_the_rows(where)
             rows[largest] += file.record_count
         return dict(sorted(rows.items()))
+
+    def _stamps_in_the_rows(self, where: BooleanExpression | None) -> dict[int, int]:
+        found = self.read(STAMP, where=where)[STAMP].cast(pa.int64()).value_counts()
+        return dict(sorted((each["values"], each["counts"]) for each in found.to_pylist()))
 
     @contextmanager
     def _commit(self) -> Iterator[Transaction]:

@@ -1,6 +1,7 @@
 table = "offers"
 description = "What a seller asks for a product and how many they have. Prices change several times a day and offers are deleted, so only change capture sees everything"
 load = "changes"
+fresh_within_hours = 12
 
 [columns]
 id = "bigint"

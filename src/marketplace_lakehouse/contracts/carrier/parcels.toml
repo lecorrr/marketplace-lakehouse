@@ -4,6 +4,7 @@ load = "incremental"
 key = "tracking_number"
 # The company's promise: an update can be asked for at most this long after its updated_at.
 late_by_hours = 6
+fresh_within_hours = 24
 
 [columns]
 tracking_number = "text"

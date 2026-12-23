@@ -101,6 +101,9 @@ class TableContract(BaseModel):
     # How long after its changed_at a row can still turn up. A database can be asked what is on its
     # way, a partner's API cannot.
     late_by_hours: int = Field(default=0, ge=0)
+    # How old the newest row may be before somebody has to ask the source. Only for a table that
+    # something is added to all the time.
+    fresh_within_hours: int | None = Field(default=None, ge=1)
     declared: dict[str, str] = Field(alias="columns", min_length=1)
     not_shared: dict[str, str] = Field(default_factory=dict)
     # What must hold for a row, as SQL over its columns. A row that breaks a rule is rejected; one

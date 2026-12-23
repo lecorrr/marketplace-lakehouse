@@ -20,6 +20,12 @@ def numbers_as_known(trino: Trino) -> Numbers:
     return numbers
 
 
+def last_days(trino: Trino, days: int) -> dict[date, dict[str, Any]]:
+    """The numbers of the last days as they are known now, the last one first."""
+    rows = trino.query("SELECT * FROM marts.daily_numbers ORDER BY day DESC LIMIT ?", (days,))
+    return {row["day"]: row for row in rows}
+
+
 def numbers_of(trino: Trino, day: date) -> dict[datetime, dict[str, object]]:
     """The numbers of one day on each morning since, and as they are known now."""
     rows = trino.query(

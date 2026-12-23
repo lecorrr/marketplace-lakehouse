@@ -3,17 +3,20 @@
 from __future__ import annotations
 
 from collections import Counter
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 import pytest
 
 from marketplace_lakehouse import report
+from marketplace_lakehouse.checks.freshness import Freshness
 from marketplace_lakehouse.checks.history import HistoryReport
 from marketplace_lakehouse.checks.source import Comparison
 from marketplace_lakehouse.checks.truth import TruthCheck
+from marketplace_lakehouse.checks.volumes import Volume
 from marketplace_lakehouse.compare import LoadOutcome
 from marketplace_lakehouse.dbt import DbtRun
+from marketplace_lakehouse.lake.upkeep import Shape, Tidied
 from marketplace_lakehouse.shop.day import Truth
 from marketplace_lakehouse.sources.capture import Slot
 
@@ -95,6 +98,34 @@ def test_wrong_numbers_come_first_and_not_all_of_them(capsys: Print) -> None:
         "210,513.37 is right, nothing in the warehouse"
     )
     assert lines[-1].startswith("1 of 31 numbers are right, asked at each of 2 midnights")
+
+
+def test_what_is_late_and_what_is_missing(capsys: Print) -> None:
+    now, allowed = utc(29, 21), timedelta(hours=6)
+    report.print_freshness(Freshness("offers", utc(29, 20), now, allowed))
+    report.print_freshness(Freshness("clicks", utc(29, 14), now, allowed))
+    report.print_freshness(Freshness("parcels", None, now, allowed))
+    report.print_volumes([Volume("offers", DAY, 11_000, 12_000), Volume("visitors", DAY, 9, 6_800)])
+    report.print_volumes([])
+
+    assert printed(capsys) == [
+        "offers newest from 2026-09-29 23:00, 1.0 h old, 6.0 h allowed",
+        "clicks newest from 2026-09-29 17:00, 7.0 h old, 6.0 h allowed LATE",
+        "parcels nothing yet, 6.0 h allowed LATE",
+        "offers 11,000 on 2026-09-26, 12,000 are usual",
+        "visitors 9 on 2026-09-26, 6,800 are usual TOO FEW",
+        "too few days to say what is usual",
+    ]
+
+
+def test_what_was_tidied(capsys: Print) -> None:
+    before, after = Shape(1_042, 12_670_000, 365), Shape(6, 9_370_000, 7)
+    report.print_upkeep_title()
+    report.print_tidied(Tidied("bronze.clicks", before, after))
+
+    title, line = printed(capsys)
+    assert title == "files MB snapshots"
+    assert line == "bronze.clicks 1,042 -> 6 12.67 -> 9.37 365 -> 7"
 
 
 def test_what_dbt_has_done(capsys: Print) -> None:
