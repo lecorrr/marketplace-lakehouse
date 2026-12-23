@@ -1,6 +1,6 @@
 [project]
 name = "marketplace-lakehouse"
-version = "0.5.0"
+version = "0.5.1"
 description = "Data platform for an online marketplace: PostgreSQL, Kafka events, a partner's API and files in Apache Iceberg on S3, a dbt warehouse on Trino, run by Airflow, and any number as of any moment"
 readme = "README.md"
 license = "MIT"

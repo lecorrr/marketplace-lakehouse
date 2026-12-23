@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.1 (2026-12-23)
+
+Only the checks have changed, and nothing in the platform.
+
+- The job on GitHub that runs two nights with Airflow installs dbt too. Without it the job failed
+  after the nights, which had gone well.
+- `make nights` waits until Airflow has read the DAGs. On a slow machine it could begin a moment
+  too early and find none.
+- Dependabot leaves the project's own package and images alone. It looked for them in public
+  registries and failed there.
+
 ## 0.5.0 (2026-12-23)
 
 Every night: Airflow runs it all, says when a night has failed, and the lake is kept in shape.

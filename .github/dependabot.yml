@@ -9,6 +9,9 @@ updates:
     groups:
       python:
         patterns: ["*"]
+    ignore:
+      # It is a part of this project. On PyPI there is another package with this name.
+      - dependency-name: carrier-api
   - package-ecosystem: uv
     directory: /warehouse
     schedule:
@@ -39,6 +42,9 @@ updates:
       interval: weekly
     cooldown:
       default-days: 7
+    ignore:
+      # These images are built here and are in no registry.
+      - dependency-name: "marketplace-lakehouse/*"
   - package-ecosystem: docker
     directories: [/services/carrier, /orchestration]
     schedule:

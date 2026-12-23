@@ -1,7 +1,7 @@
 # Airflow has an environment of its own: it runs `mlh` as a command and imports nothing from it.
 [project]
 name = "marketplace-orchestration"
-version = "0.5.0"
+version = "0.5.1"
 description = "Airflow DAGs that run the marketplace's lakehouse every night"
 requires-python = ">=3.13,<3.14"
 dependencies = [

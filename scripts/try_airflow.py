@@ -11,6 +11,7 @@ import httpx
 
 NIGHTS = 2
 PATIENCE_SECONDS = 20 * 60
+PATIENCE_FOR_DAGS_SECONDS = 2 * 60
 
 
 class Airflow:
@@ -23,6 +24,18 @@ class Airflow:
         answer = self._client.request(method, path, **more)
         answer.raise_for_status()
         return answer.json()
+
+    def wait_for_dags(self, *dags: str) -> None:
+        """Airflow is up a few seconds before it has read the files that the DAGs are in."""
+        deadline = time.monotonic() + PATIENCE_FOR_DAGS_SECONDS
+        while missing := set(dags) - self._known_dags():
+            if time.monotonic() > deadline:
+                names = " and ".join(sorted(missing))
+                sys.exit(f"Airflow has not read {names} after {PATIENCE_FOR_DAGS_SECONDS} s")
+            time.sleep(1)
+
+    def _known_dags(self) -> set[str]:
+        return {dag["dag_id"] for dag in self._ask("GET", "/api/v2/dags")["dags"]}
 
     def pause(self, dag: str, paused: bool) -> None:
         self._ask("PATCH", f"/api/v2/dags/{dag}", json={"is_paused": paused})
@@ -63,6 +76,7 @@ class Airflow:
 
 def main() -> None:
     airflow = Airflow("http://127.0.0.1:58088")
+    airflow.wait_for_dags("marketplace", "rebuild")
     airflow.pause("marketplace", False)
     well = airflow.wait_for("marketplace", NIGHTS)
     # Otherwise it goes on until it has caught up with the calendar. The next night has begun.
