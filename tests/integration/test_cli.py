@@ -3,10 +3,13 @@ from __future__ import annotations
 from datetime import date
 
 import psycopg
+import pyarrow as pa
 import pytest
+from pyiceberg.expressions import IsNull
 from support.command import Run
 
 from marketplace_lakehouse import __version__
+from marketplace_lakehouse.history.tables import open_history
 from marketplace_lakehouse.lab import Lab
 from marketplace_lakehouse.shop.profiles import PROFILES
 
@@ -38,6 +41,10 @@ def test_a_day_is_played_loaded_built_and_checked(mlh: Run) -> None:
     code, output, _ = mlh("build")
     assert code == 0
     assert output.count(" new") == 13
+    code, _, complaint = mlh("check", "truth")
+    assert code == 1
+    assert "does not exist. `mlh dbt build` makes the warehouse's tables" in complaint
+    assert mlh("dbt", "build")[0] == 0
 
     code, output, complaint = mlh("check")
 
@@ -77,7 +84,15 @@ def test_one_source_can_be_loaded_alone(mlh: Run) -> None:
     assert [line.split()[0] for line in output.splitlines()] == ["parcels"]
 
 
-def test_a_table_begins_again_with_what_its_source_still_has(mlh: Run) -> None:
+def test_a_table_begins_again_with_what_its_source_still_has(mlh: Run, lab: Lab) -> None:
+    def lists() -> pa.Table:
+        table = open_history(lab.catalog, lab.contracts["price_lists"])
+        columns = ("seller_id", "list_date", "product_id", "price")
+        lines = table.read(*columns, where=IsNull(term="_known_to"))
+        return lines.sort_by([(name, "ascending") for name in columns]).combine_chunks()
+
+    assert mlh("build")[0] == 0
+    before = lists()
     code, output, _ = mlh("set-aside", "price_lists")
     assert code == 0
     assert "bronze.price_lists_until_" in output
@@ -85,24 +100,25 @@ def test_a_table_begins_again_with_what_its_source_still_has(mlh: Run) -> None:
     assert mlh("load", "sellers")[0] == 0
     assert mlh("build")[0] == 0
     assert mlh("check", "source")[0] == 0
-    assert mlh("check", "truth")[0] == 0
+    assert lists() == before
     with pytest.raises(SystemExit):
         mlh("set-aside", "offers")
 
 
-def test_a_history_made_anew_is_the_same(mlh: Run) -> None:
-    before = mlh("versions", "commission_rates", "1")
+def test_a_history_made_anew_is_the_same(mlh: Run, lab: Lab) -> None:
+    def versions(table: str) -> pa.Table:
+        rows = open_history(lab.catalog, lab.contracts[table]).read()
+        return rows.sort_by([(name, "ascending") for name in rows.column_names]).combine_chunks()
 
-    code, output, _ = mlh("build", "shop", "--anew", "offers", "commission_rates")
+    before = {table: versions(table) for table in ("offers", "commission_rates")}
+
+    code, output, _ = mlh("build", "shop", "--anew", *before)
 
     assert code == 0
     new = {line.split()[0]: line.split()[1] for line in output.splitlines()}
-    assert {table for table, versions in new.items() if versions != "0"} == {
-        "offers",
-        "commission_rates",
-    }
-    assert mlh("versions", "commission_rates", "1") == before
-    assert mlh("check", "history")[0] == mlh("check", "truth")[0] == 0
+    assert {table for table, added in new.items() if added != "0"} == before.keys()
+    assert {table: versions(table) for table in before} == before
+    assert mlh("check", "history")[0] == 0
 
 
 def test_the_numbers_of_a_day_as_they_were_known(mlh: Run) -> None:
@@ -115,6 +131,18 @@ def test_the_numbers_of_a_day_as_they_were_known(mlh: Run) -> None:
     assert {line.split()[0] for line in lines[2:]} >= {"turnover_kept", "commission", "visitors"}
 
     assert mlh("numbers", "2027-01-01")[:2] == (1, "There are no numbers of 2027-01-01 yet.\n")
+
+
+def test_what_a_seller_was_paid(mlh: Run) -> None:
+    code, output, _ = mlh("statements", "1")
+
+    assert code == 0
+    title, *evenings = output.splitlines()
+    assert title.endswith("  to pay")
+    # On an evening when there is nothing to say about a seller he gets no statement.
+    assert {line.split()[0] for line in evenings} <= {"2026-09-23", "2026-09-24"}
+    assert evenings
+    assert mlh("statements", "9")[:2] == (1, "There is no statement for a seller 9.\n")
 
 
 def test_the_shop_at_some_moment(mlh: Run) -> None:
@@ -196,6 +224,7 @@ def test_the_demo_ends_well(mlh: Run) -> None:
     code, output, _ = mlh("demo", "--profile", "tiny", "--days", "2")
 
     assert code == 0
+    assert output.count(" models built and ") == 2
     assert "60 of 60 numbers are right, asked at each of 2 midnights" in output
     assert "2026-09-24, as it was known on\n" in output
 

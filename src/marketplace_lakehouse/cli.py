@@ -35,6 +35,8 @@ def main(arguments: Sequence[str] | None = None) -> int:
     """0 when all is well, 1 when a check found a difference or something failed."""
     options = _parser().parse_args(arguments)
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
+    # This one has set a level of its own, and tells of every attempt.
+    logging.getLogger("trino").setLevel(logging.WARNING)
     try:
         return 0 if COMMANDS[options.command].run(options) else 1
     except FAILURES as error:
@@ -66,7 +68,7 @@ def _parser() -> argparse.ArgumentParser:
         parsers[name].add_argument("--days", type=_positive, default=days)
     for name in ("load", "build"):
         parsers[name].add_argument("source", choices=SOURCES, nargs="?", help="all when left out")
-    for name in ("load", "build", "numbers"):
+    for name in ("load", "build"):
         parsers[name].add_argument(
             "--live", action="store_true", help="go by the real clock, not the simulated shop's"
         )
@@ -80,7 +82,11 @@ def _parser() -> argparse.ArgumentParser:
         choices=[contract.table for contract in contracts],
         help="drop the history of these tables and make it again from everything loaded",
     )
+    parsers["dbt"].add_argument(
+        "arguments", nargs=argparse.REMAINDER, help="such as `build` or `build --select dim_offers`"
+    )
     parsers["numbers"].add_argument("day", type=_day, help="such as 2026-09-25")
+    parsers["statements"].add_argument("seller", type=_positive, help="such as 20")
     parsers["at"].add_argument("moment", type=_moment, help="such as '2026-09-25 14:05' in Kyiv")
     parsers["at"].add_argument(
         "--known-at", type=_moment, metavar="MOMENT", help="as far as was known then"
@@ -168,6 +174,10 @@ def _build(options: argparse.Namespace) -> bool:
     return _each(lab.build(sources, live=options.live), report.print_built)
 
 
+def _dbt(options: argparse.Namespace) -> bool:
+    return _lab(options).run_dbt(*options.arguments).well
+
+
 def _each[T](results: Iterable[T | Failed], tell: Callable[[T], None]) -> bool:
     """Tells of each result as soon as it is there. False if any source has failed."""
     well = True
@@ -237,12 +247,20 @@ _CHECKS: dict[str, Callable[[Lab], bool]] = {
 
 
 def _numbers(options: argparse.Namespace) -> bool:
-    numbers = _lab(options).numbers(options.day, live=options.live)
-    known = {at: by_day[options.day] for at, by_day in numbers.items() if options.day in by_day}
+    known = _lab(options).numbers(options.day)
     if not known:
         print(f"There are no numbers of {options.day} yet.")
         return False
     report.print_as_known(options.day, known)
+    return True
+
+
+def _statements(options: argparse.Namespace) -> bool:
+    statements = _lab(options).statements(options.seller)
+    if not statements:
+        print(f"There is no statement for a seller {options.seller}.")
+        return False
+    report.print_statements(statements)
     return True
 
 
@@ -299,7 +317,7 @@ def _demo(options: argparse.Namespace) -> bool:
     lab.start_over()
     lab.simulation.open(PROFILES[options.profile], options.seed, options.start)
     lab.start_capture()
-    for _ in range(options.days):
+    for day in range(1, options.days + 1):
         report.print_day(lab.simulation.advance().truth)
         started = time.monotonic()
         loads: list[Loaded] = []
@@ -310,12 +328,18 @@ def _demo(options: argparse.Namespace) -> bool:
         if not _each(lab.build(), lambda _: None):
             return False
         print(f"{'':<12}history built in {time.monotonic() - started:.1f} s")
+        # Once on the way, so that the last run has something to go on from.
+        if day in (options.days // 2, options.days):
+            started = time.monotonic()
+            run = lab.run_dbt("build", quiet=True)
+            report.print_dbt(run, time.monotonic() - started)
+            if not run.well:
+                return False
     well = _run_checks(lab, [*_CHECKS])
     print()
     # Long enough ago that something about it has become known since.
-    day = options.start + timedelta(days=options.days // 2)
-    known = {at: by_day[day] for at, by_day in lab.numbers(day).items() if day in by_day}
-    report.print_as_known(day, known, only_changed=True)
+    some_day = options.start + timedelta(days=options.days // 2)
+    report.print_as_known(some_day, lab.numbers(some_day), only_changed=True)
     return well
 
 
@@ -344,15 +368,17 @@ COMMANDS = {
     "advance": Command(_advance, "Play the next days in the shop"),
     "load": Command(_load, "Bring the lake up to date with its sources"),
     "build": Command(_build, "Bring the history up to date with what was loaded"),
+    "dbt": Command(_dbt, "Run dbt with this project's settings, to bring the warehouse up to date"),
     "check": Command(_check, "Compare the lake with the contracts, the sources and the truth"),
     "numbers": Command(_numbers, "Show the numbers of a day, as known on every morning since"),
+    "statements": Command(_statements, "Show what a seller was paid on every evening"),
     "at": Command(_at, "Show what there was in the shop at any moment"),
     "versions": Command(_versions, "Show every version of a row"),
     "rejected": Command(_rejected, "Show rows that do not fit their contract, newest first"),
     "recapture": Command(_recapture, "Copy the captured tables again (see docs/runbook.md)"),
     "set-aside": Command(_set_aside, "Rename a table, so that the next load begins it again"),
     "status": Command(_status, "Show how far everything is"),
-    "demo": Command(_demo, "Start over and play, load and check a week"),
+    "demo": Command(_demo, "Start over and play, load, build and check a week"),
     "compare": Command(_compare, "Load the same offers in three ways and show what each misses"),
     "reset": Command(_reset, "Delete the shop, its topics, the files and the lake's tables"),
 }

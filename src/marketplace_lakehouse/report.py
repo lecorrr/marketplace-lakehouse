@@ -17,6 +17,7 @@ from marketplace_lakehouse.checks.truth import TruthCheck
 from marketplace_lakehouse.clock import KYIV
 from marketplace_lakehouse.compare import LoadOutcome
 from marketplace_lakehouse.contracts import TableContract
+from marketplace_lakehouse.dbt import DbtRun
 from marketplace_lakehouse.history.build import Built
 from marketplace_lakehouse.lake.tables import Contents, moment
 from marketplace_lakehouse.loads.result import Loaded
@@ -59,6 +60,15 @@ def print_totals(loads: Iterable[Loaded], seconds: float) -> None:
 def print_built(built: Built) -> None:
     ended = f"{built.ended:>10,} ended" if built.ended else ""
     print(f"  {built.table:<18}{built.added:>10,} new{ended}")
+
+
+def print_dbt(run: DbtRun, seconds: float) -> None:
+    made, passed = run.results["model", "success"], run.results["test", "pass"]
+    others = sum(run.results.values()) - made - passed
+    print(
+        f"{'':<12}warehouse: {made} models built and {passed} tests passed in {seconds:.1f} s"
+        f"{f', {others} FAILED or skipped' if others else ''}"
+    )
 
 
 def print_contracts(report: ContractReport, tables: int) -> None:
@@ -118,7 +128,7 @@ def print_truth(checks: list[TruthCheck]) -> None:
     for check in wrong[:_WRONG_SHOWN]:
         print(
             f"  {check.name} of {check.day}, asked at {in_kyiv(check.known_at, '%Y-%m-%d %H:%M')}: "
-            f"{shown(check.happened)} is right, {shown(check.in_lake)} in the lake"
+            f"{shown(check.happened)} is right, {shown(check.in_warehouse)} in the warehouse"
         )
     moments = len({check.known_at for check in checks})
     print(
@@ -154,6 +164,15 @@ def print_as_known(
         if only_changed and len(set(cells)) == 1:
             continue
         print(f"{name:<20}" + "".join(f"{shown(cell):>18}" for cell in cells))
+
+
+def print_statements(statements: list[dict[str, Any]]) -> None:
+    names = [name for name in statements[0] if name not in ("seller_id", "statement_day")]
+    widths = {name: max(len(name), 12) + 2 for name in names}
+    print(f"{'':<10}" + "".join(f"{name.replace('_', ' '):>{widths[name]}}" for name in names))
+    for statement in statements:
+        cells = "".join(f"{shown(statement[name]):>{widths[name]}}" for name in names)
+        print(f"{statement['statement_day']}{cells}")
 
 
 def print_versions(versions: list[dict[str, Any]]) -> None:

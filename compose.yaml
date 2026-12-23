@@ -127,6 +127,34 @@ services:
       retries: 40
     mem_limit: 256m
 
+  # SQL over the lake's tables, for dbt and for people. `mlh prepare` and `mlh dbt` create its
+  # catalogs.
+  trino:
+    <<: *service
+    image: trinodb/trino:484
+    environment:
+      # The catalogs name these variables instead of holding the keys.
+      LAKE_S3_ACCESS_KEY: ${MLH_S3_ACCESS_KEY:?run make env}
+      LAKE_S3_SECRET_KEY: ${MLH_S3_SECRET_KEY:?run make env}
+    configs:
+      - source: trino-config
+        target: /etc/trino/config.properties
+      - source: trino-catalogs
+        target: /etc/trino/catalog-store.properties
+      - source: trino-jvm
+        target: /etc/trino/jvm.config
+    ports: ["127.0.0.1:58080:8080"]
+    depends_on:
+      catalog:
+        condition: service_healthy
+    cap_drop: [ALL]
+    healthcheck:
+      test: ["CMD", "/usr/lib/trino/bin/health-check"]
+      interval: 3s
+      timeout: 5s
+      retries: 60
+    mem_limit: 3g
+
   # Change capture: Debezium reads shop-db's log and writes every change to Kafka.
   kafka:
     <<: *service
@@ -231,6 +259,38 @@ configs:
         "credentials": [{"accessKey": "${MLH_S3_ACCESS_KEY:?run make env}",
                          "secretKey": "${MLH_S3_SECRET_KEY:?run make env}"}],
         "actions": ["Admin", "Read", "Write", "List", "Tagging"]}]}
+
+  trino-config:
+    content: |
+      coordinator=true
+      node-scheduler.include-coordinator=true
+      http-server.http.port=8080
+      discovery.uri=http://localhost:8080
+      catalog.management=dynamic
+      # As on four cores, however many there are. Every thread wants memory, and the heap is small.
+      task.concurrency=4
+      task.max-writer-count=4
+      task.max-worker-threads=8
+
+  # The examples that come with the image.
+  trino-catalogs:
+    content: |
+      catalog.disabled-catalogs=jmx,memory,tpcds,tpch
+
+  # The image's own settings, with a heap that fits a desktop.
+  trino-jvm:
+    content: |
+      -server
+      -Xmx1536M
+      -XX:G1HeapRegionSize=32M
+      -XX:+ExplicitGCInvokesConcurrent
+      -XX:+ExitOnOutOfMemoryError
+      -XX:-OmitStackTraceInFastThrow
+      -XX:ReservedCodeCacheSize=256M
+      -XX:PerMethodRecompilationCutoff=10000
+      -XX:PerBytecodeRecompilationCutoff=10000
+      -Djdk.attach.allowAttachSelf=true
+      -Djdk.nio.maxCachedBufferSize=2000000
 
 volumes:
   shop-db:

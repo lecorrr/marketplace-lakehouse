@@ -1,0 +1,14 @@
+# dbt has an environment of its own: it pins older versions of packages that the platform uses.
+[project]
+name = "marketplace-warehouse"
+version = "0.4.0"
+description = "The marketplace's warehouse: dbt models for Trino and Amazon Redshift"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "dbt-core>=1.12,<2",
+    "dbt-redshift>=1.11,<2",
+    "dbt-trino>=1.12,<2",
+]
+
+[tool.uv]
+package = false

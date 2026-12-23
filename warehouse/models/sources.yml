@@ -1,0 +1,24 @@
+version: 2
+
+sources:
+  - name: history
+    description: >
+      Every version of every row, made from what was loaded by `mlh build`. `_valid_from` and
+      `_valid_to` say when a row was like this in the shop, `_known_from` and `_end_known_from`
+      since when the lake has known the version and that it has ended.
+    database: "{{ target.database }}"
+    schema: history
+    tables:
+      - name: categories
+      - name: clicks
+      - name: commission_rates
+      - name: customers
+      - name: offers
+      - name: order_items
+      - name: orders
+      - name: parcels
+      - name: price_lists
+      - name: products
+      - name: returns
+      - name: sellers
+      - name: shipments

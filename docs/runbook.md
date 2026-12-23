@@ -91,6 +91,49 @@ matter how much there is or how late it runs: since when something was known goe
 `the last load is still running or was interrupted`: a build does not start from half a load. Wait
 for it, or finish it with `uv run mlh load`, and build again.
 
+## `the warehouse is behind the lake`
+
+The history has more than the warehouse. This takes in what is new and tests it:
+
+```sh
+uv run mlh dbt build
+```
+
+## `the history lacks a load of ..., and has later ones of other tables`
+
+`mlh dbt build` does not begin, because it would write down the numbers of a moment without
+everything that was known then. A build of the history has failed for some tables and worked for
+others. `uv run mlh build` says why, or takes in what is missing. Then run dbt again.
+
+## A test fails in `mlh dbt build`
+
+dbt names the test, and skips what would have been made from the tables that failed it. What was
+there before stays. This shows the rows that a test has found:
+
+```sh
+uv run mlh dbt show --select the_ledger_adds_up_to_the_sales
+```
+
+If it is that one or `the_steps_add_up_to_what_is_known_now`, a table that only grows has missed
+something, or somebody has changed it. Everything it needs is still in the history, so make the
+warehouse again. It gives the same numbers for every morning:
+
+```sh
+uv run mlh dbt build --full-refresh
+```
+
+`no_product_changes_its_category` means that the shop does something the models do not expect, and
+says what to change in them. `one_row_per` and `unique` have found two rows where there should be
+one. If they still do after a full refresh, look for them in the history with
+`uv run mlh check history`.
+
+## `Trino does not answer`
+
+`docker compose ps trino` says whether it runs, `docker compose logs trino` why not. It starts in
+20 to 40 seconds and needs up to 3 GB of memory; if it was killed, the machine had less. Its own
+page at <http://127.0.0.1:58080> shows every query and how long it took. Any name will do as the
+user.
+
 ## `left over` or `BROKEN` after a build
 
 `mlh check source` compares every row with its source. While the shop is busy, rows that changed
@@ -123,6 +166,15 @@ uv run mlh versions commission_rates 10
 
 `known since` in the versions says when the lake heard of it. If a number was wrong on the very
 morning, and what it lacked had long happened, look for a load that ran late or failed.
+
+For money the ledger has every change with its reason. This is what became known about the 26th
+after its own evening:
+
+```sh
+uv run mlh dbt show --limit 100 --inline "
+  select {{ day_until('known_at') }} as known_on, reason, seller_id, item_id, turnover_kept, commission
+  from {{ ref('sales_ledger') }} where day = date '2026-09-26' and reason <> 'sold' order by 1, 2"
+```
 
 ## `TOO MANY` in `mlh check rejected`
 

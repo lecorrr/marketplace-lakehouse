@@ -1,0 +1,189 @@
+version: 2
+
+# Every input has to be named, also those that have nothing to do with the case. Kyiv is three
+# hours ahead of UTC in September, and two after the last Sunday of October.
+
+unit_tests:
+  - name: of_the_rates_known_at_a_moment_the_last_to_begin_holds
+    description: >
+      In the first category 12 % was announced on the 20th for the 25th, and on the 23rd it became
+      known that 8 % had held since the 10th. In the second, 7 % was announced for the 25th and
+      taken back on the 22nd. The 9 % was corrected before anybody saw it.
+    model: commission_rates_by_day
+    given:
+      - input: source('history', 'commission_rates')
+        rows:
+          - {category_id: 1, percent: 10, valid_from: 2026-09-01, _known_from: 2026-09-01 00:00:00 UTC}
+          - {category_id: 1, percent: 12, valid_from: 2026-09-25, _known_from: 2026-09-20 00:00:00 UTC}
+          - {category_id: 1, percent: 8, valid_from: 2026-09-10, _known_from: 2026-09-23 00:00:00 UTC}
+          - {category_id: 2, percent: 5, valid_from: 2026-09-01, _known_from: 2026-09-01 00:00:00 UTC}
+          - {category_id: 2, percent: 7, valid_from: 2026-09-25, _known_from: 2026-09-20 00:00:00 UTC, _end_known_from: 2026-09-22 00:00:00 UTC}
+          - {category_id: 2, percent: 9, valid_from: 2026-09-25, _known_from: 2026-09-21 00:00:00 UTC, _end_known_from: 2026-09-21 00:00:00 UTC}
+      - input: source('history', 'orders')
+        rows:
+          - {placed_at: 2026-09-12 09:00:00 UTC}
+          # Already the 25th in Kyiv.
+          - {placed_at: 2026-09-24 21:00:00 UTC}
+    expect:
+      rows:
+        - {day: 2026-09-12, category_id: 1, percent: 10, known_from: 2026-09-01 00:00:00 UTC, known_to: 2026-09-23 00:00:00 UTC}
+        - {day: 2026-09-12, category_id: 1, percent: 8, known_from: 2026-09-23 00:00:00 UTC, known_to: 9999-01-01 00:00:00 UTC}
+        - {day: 2026-09-25, category_id: 1, percent: 10, known_from: 2026-09-01 00:00:00 UTC, known_to: 2026-09-20 00:00:00 UTC}
+        - {day: 2026-09-25, category_id: 1, percent: 12, known_from: 2026-09-20 00:00:00 UTC, known_to: 2026-09-23 00:00:00 UTC}
+        - {day: 2026-09-25, category_id: 1, percent: 12, known_from: 2026-09-23 00:00:00 UTC, known_to: 9999-01-01 00:00:00 UTC}
+        - {day: 2026-09-12, category_id: 2, percent: 5, known_from: 2026-09-01 00:00:00 UTC, known_to: 9999-01-01 00:00:00 UTC}
+        - {day: 2026-09-25, category_id: 2, percent: 5, known_from: 2026-09-01 00:00:00 UTC, known_to: 2026-09-20 00:00:00 UTC}
+        - {day: 2026-09-25, category_id: 2, percent: 7, known_from: 2026-09-20 00:00:00 UTC, known_to: 2026-09-22 00:00:00 UTC}
+        - {day: 2026-09-25, category_id: 2, percent: 5, known_from: 2026-09-22 00:00:00 UTC, known_to: 9999-01-01 00:00:00 UTC}
+
+  - name: commission_is_charged_in_whole_kopecks_until_an_order_is_cancelled
+    description: 6.5 % of 0.23 is 0.01495, and of 0.70 it is 0.0455. The second order was cancelled.
+    model: sales_states
+    given:
+      - input: source('history', 'order_items')
+        rows:
+          - {id: 1, order_id: 1, product_id: 1, quantity: 1, unit_price: 0.23, _known_from: 2026-09-25 21:00:00 UTC}
+          - {id: 2, order_id: 2, product_id: 1, quantity: 2, unit_price: 0.35, _known_from: 2026-09-25 21:00:00 UTC}
+      - input: source('history', 'orders')
+        rows:
+          - {id: 1, placed_at: 2026-09-25 09:00:00 UTC, _known_from: 2026-09-25 21:00:00 UTC}
+          - {id: 2, placed_at: 2026-09-25 09:00:00 UTC, _known_from: 2026-09-25 21:00:00 UTC, _end_known_from: 2026-09-26 21:00:00 UTC}
+          - {id: 2, placed_at: 2026-09-25 09:00:00 UTC, cancelled_at: 2026-09-26 08:00:00 UTC, _known_from: 2026-09-26 21:00:00 UTC}
+      - input: source('history', 'products')
+        rows:
+          - {id: 1, category_id: 3, _known_from: 2026-09-01 00:00:00 UTC}
+      - input: ref('commission_rates_by_day')
+        rows:
+          - {day: 2026-09-25, category_id: 3, percent: 6.5, known_from: 2026-09-01 00:00:00 UTC, known_to: 9999-01-01 00:00:00 UTC}
+          - {day: 2026-09-25, category_id: 4, percent: 15, known_from: 2026-09-01 00:00:00 UTC, known_to: 9999-01-01 00:00:00 UTC}
+    expect:
+      rows:
+        - {item_id: 1, turnover: 0.23, turnover_kept: 0.23, commission: 0.01, known_from: 2026-09-25 21:00:00 UTC, known_to: 9999-01-01 00:00:00 UTC}
+        - {item_id: 2, turnover: 0.70, turnover_kept: 0.70, commission: 0.05, known_from: 2026-09-25 21:00:00 UTC, known_to: 2026-09-26 21:00:00 UTC}
+        - {item_id: 2, turnover: 0.70, turnover_kept: 0, commission: 0, known_from: 2026-09-26 21:00:00 UTC, known_to: 9999-01-01 00:00:00 UTC}
+
+  - name: a_later_cancellation_belongs_to_the_day_it_was_made_on
+    model: orders_by_day
+    overrides: &from_the_beginning
+      macros: {is_incremental: false}
+    given:
+      - input: source('history', 'orders')
+        rows:
+          - {id: 1, placed_at: 2026-09-25 09:00:00 UTC, status: placed, _known_from: 2026-09-25 21:00:00 UTC, _end_known_from: 2026-09-26 21:00:00 UTC}
+          - {id: 1, placed_at: 2026-09-25 09:00:00 UTC, status: cancelled, cancelled_at: 2026-09-26 08:00:00 UTC, _known_from: 2026-09-26 21:00:00 UTC}
+          # Shipped, which is nothing that is counted here.
+          - {id: 2, placed_at: 2026-09-25 09:00:00 UTC, status: placed, _known_from: 2026-09-25 21:00:00 UTC, _end_known_from: 2026-09-26 21:00:00 UTC}
+          - {id: 2, placed_at: 2026-09-25 09:00:00 UTC, status: shipped, _known_from: 2026-09-26 21:00:00 UTC}
+    expect:
+      rows:
+        - {day: 2026-09-25, known_at: 2026-09-25 21:00:00 UTC, orders_placed: 2, orders_cancelled: 0}
+        - {day: 2026-09-26, known_at: 2026-09-26 21:00:00 UTC, orders_placed: 0, orders_cancelled: 1}
+
+  - name: a_day_is_a_day_in_kyiv_also_when_the_clocks_go_back
+    description: The 25th of October runs from 21:00 UTC to 22:00 UTC the next day.
+    model: orders_by_day
+    overrides: *from_the_beginning
+    given:
+      - input: source('history', 'orders')
+        rows:
+          - {id: 1, placed_at: 2026-10-24 20:59:59 UTC, _known_from: 2026-10-27 00:00:00 UTC}
+          - {id: 2, placed_at: 2026-10-24 21:00:00 UTC, _known_from: 2026-10-27 00:00:00 UTC}
+          - {id: 3, placed_at: 2026-10-25 21:59:59 UTC, _known_from: 2026-10-27 00:00:00 UTC}
+          - {id: 4, placed_at: 2026-10-25 22:00:00 UTC, _known_from: 2026-10-27 00:00:00 UTC}
+    expect:
+      rows:
+        - {day: 2026-10-24, known_at: 2026-10-27 00:00:00 UTC, orders_placed: 1, orders_cancelled: 0}
+        - {day: 2026-10-25, known_at: 2026-10-27 00:00:00 UTC, orders_placed: 2, orders_cancelled: 0}
+        - {day: 2026-10-26, known_at: 2026-10-27 00:00:00 UTC, orders_placed: 1, orders_cancelled: 0}
+
+  - name: an_offer_counts_at_the_midnight_it_begins_at
+    description: >
+      At the end of the 25th in Kyiv one offer began and one ended. A third one became cheaper an
+      hour later.
+    model: offers_by_day
+    overrides: *from_the_beginning
+    given:
+      - input: source('history', 'offers')
+        rows:
+          - {id: 1, price: 10, status: active, _valid_from: 2026-09-25 21:00:00 UTC, _known_from: 2026-09-25 22:00:00 UTC}
+          - {id: 2, price: 20, status: paused, _valid_from: 2026-09-25 09:00:00 UTC, _known_from: 2026-09-25 22:00:00 UTC, _valid_to: 2026-09-25 21:00:00 UTC, _end_known_from: 2026-09-25 22:00:00 UTC}
+          - {id: 3, price: 30, status: active, _valid_from: 2026-09-25 09:00:00 UTC, _known_from: 2026-09-25 22:00:00 UTC, _valid_to: 2026-09-25 22:00:00 UTC, _end_known_from: 2026-09-26 22:00:00 UTC}
+          - {id: 3, price: 25, status: active, _valid_from: 2026-09-25 22:00:00 UTC, _known_from: 2026-09-26 22:00:00 UTC}
+    expect:
+      rows:
+        - {day: 2026-09-25, known_at: 2026-09-25 22:00:00 UTC, offers: 2, offers_on_sale: 2, price_total: 40}
+        - {day: 2026-09-26, known_at: 2026-09-26 22:00:00 UTC, offers: 0, offers_on_sale: 0, price_total: -5}
+
+  - name: a_corrected_price_list_takes_the_place_of_the_first
+    model: price_lists_by_day
+    overrides: *from_the_beginning
+    given:
+      - input: source('history', 'price_lists')
+        rows:
+          - {list_date: 2026-09-25, price: 10, _known_from: 2026-09-25 21:00:00 UTC, _known_to: 2026-09-26 21:00:00 UTC}
+          - {list_date: 2026-09-25, price: 20, _known_from: 2026-09-25 21:00:00 UTC, _known_to: 2026-09-26 21:00:00 UTC}
+          - {list_date: 2026-09-25, price: 11, _known_from: 2026-09-26 21:00:00 UTC}
+    expect:
+      rows:
+        - {day: 2026-09-25, known_at: 2026-09-25 21:00:00 UTC, products_listed: 2, prices_listed: 30}
+        - {day: 2026-09-25, known_at: 2026-09-26 21:00:00 UTC, products_listed: -1, prices_listed: -19}
+
+  - name: a_parcel_costs_when_accepted_and_what_was_corrected_later
+    model: parcels_by_day
+    overrides: *from_the_beginning
+    given:
+      - input: source('history', 'parcels')
+        rows:
+          - {tracking_number: a, accepted_at: 2026-09-25 09:00:00 UTC, cost: 70, _known_from: 2026-09-25 21:00:00 UTC, _end_known_from: 2026-09-27 21:00:00 UTC}
+          - {tracking_number: a, accepted_at: 2026-09-25 09:00:00 UTC, cost: 72.50, delivered_at: 2026-09-26 21:30:00 UTC, _known_from: 2026-09-27 21:00:00 UTC}
+    expect:
+      rows:
+        - {day: 2026-09-25, known_at: 2026-09-25 21:00:00 UTC, parcels_accepted: 1, delivery_cost: 70, parcels_delivered: 0}
+        - {day: 2026-09-25, known_at: 2026-09-27 21:00:00 UTC, parcels_accepted: 0, delivery_cost: 2.50, parcels_delivered: 0}
+        - {day: 2026-09-27, known_at: 2026-09-27 21:00:00 UTC, parcels_accepted: 0, delivery_cost: 0, parcels_delivered: 1}
+
+  - name: a_visitor_counts_once_a_day_since_first_heard_of
+    description: Of the first event of the first visitor the shop heard a day late.
+    model: clicks_by_day
+    overrides: *from_the_beginning
+    given:
+      - input: source('history', 'clicks')
+        rows:
+          - {event_id: a, visitor_id: 1, type: search, happened_at: 2026-09-25 09:00:00 UTC, _known_from: 2026-09-26 21:00:00 UTC}
+          - {event_id: b, visitor_id: 1, type: view_product, happened_at: 2026-09-25 09:01:00 UTC, _known_from: 2026-09-25 21:00:00 UTC}
+          - {event_id: c, visitor_id: 2, type: search, happened_at: 2026-09-25 20:59:59 UTC, _known_from: 2026-09-25 21:00:00 UTC}
+          - {event_id: d, visitor_id: 2, type: add_to_cart, happened_at: 2026-09-25 21:00:00 UTC, _known_from: 2026-09-26 21:00:00 UTC}
+    expect:
+      rows:
+        - {day: 2026-09-25, known_at: 2026-09-25 21:00:00 UTC, visitors: 2, searches: 1, product_views: 1, added_to_cart: 0, purchases: 0}
+        - {day: 2026-09-25, known_at: 2026-09-26 21:00:00 UTC, visitors: 0, searches: 1, product_views: 0, added_to_cart: 0, purchases: 0}
+        - {day: 2026-09-26, known_at: 2026-09-26 21:00:00 UTC, visitors: 1, searches: 0, product_views: 0, added_to_cart: 1, purchases: 0}
+
+  - name: the_day_on_which_the_clocks_go_back_has_25_hours
+    model: mornings
+    given:
+      - input: ref('dim_dates')
+        rows:
+          - {day: 2026-10-23}
+          - {day: 2026-10-24}
+          - {day: 2026-10-25}
+          - {day: 2026-10-26}
+      - input: ref('orders_by_day')
+        rows:
+          - {day: 2026-10-24, known_at: 2026-10-24 21:00:00 UTC}
+      - input: ref('clicks_by_day')
+        rows:
+          # A second before the midnight that ends the 26th.
+          - {day: 2026-10-26, known_at: 2026-10-26 21:59:59 UTC}
+      - input: ref('sales_by_day')
+        rows: []
+      - input: ref('offers_by_day')
+        rows: []
+      - input: ref('parcels_by_day')
+        rows: []
+      - input: ref('price_lists_by_day')
+        rows: []
+    expect:
+      rows:
+        - {day: 2026-10-24, known_at: 2026-10-24 21:00:00 UTC}
+        - {day: 2026-10-25, known_at: 2026-10-25 22:00:00 UTC}

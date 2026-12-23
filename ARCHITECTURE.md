@@ -14,9 +14,11 @@ and the lint-imports step of `make check` enforces that.
 | `loads`     | what is loaded, from where to where, and in which order                                                                |
 | `checks`    | the lake against the contracts, the sources and the truth                                                              |
 | `shop`      | the marketplace: its schema and roles, and the simulator that plays it and the world around it                         |
-| `history`   | every version of every row, made from what was loaded, and the numbers as of any moment                                |
+| `history`   | every version of every row, made from what was loaded, and the shop as of any moment                                   |
+| `marts`     | asks the warehouse for the daily numbers                                                                               |
 | `sources`   | reading: PostgreSQL, Kafka, Kafka Connect, the delivery company's API, the inbox; and turning what they give into rows |
-| `lake`      | Iceberg: the catalog and the warehouse, tables that know how far they are loaded                                       |
+| `lake`      | Iceberg: the catalog, tables that know how far they are loaded, and Trino over them                                    |
+| `dbt`       | runs dbt with the platform's settings                                                                                  |
 | `config`    | settings from the environment and `.env`                                                                               |
 | `clock`     | what time it was in the shop when something happened here                                                              |
 | `contracts` | what each source shares: one TOML file per table, and the types and rules that follow from it                          |
@@ -24,16 +26,20 @@ and the lint-imports step of `make check` enforces that.
 
 `loads`, `checks` and `shop` do not know each other. A load would work the same against a real
 shop: only `lab` knows that this one is simulated. `loads` and `shop` do not know that there is a
-history, and `history` knows no source: it reads what was loaded and nothing else.
+history or a warehouse, and `history` knows no source: it reads what was loaded and nothing else.
+
+`warehouse` is the dbt project, with an environment of its own. What a number means is written
+there and nowhere in the Python code.
 
 `services/carrier` is the delivery company's API, standing in for a partner's service. It has its
 own package and image, and the platform and it share nothing but HTTP. Its records are in a schema
 of the shop's database that the lake's roles cannot look into, because that makes a simulated day
 one transaction.
 
-The lake has two layers. `bronze` has every row that arrived, `history` every version of every
-row, cleaned and in one form, which others call silver. Tables are partitioned by day, in Parquet
-files compressed with zstd.
+The lake has three layers. `bronze` has every row that arrived. `history` has every version of
+every row, cleaned and in one form, which others call silver. `prep` and `marts` are the
+warehouse, or gold. Bronze and history are partitioned by day, and all of it is Parquet files
+compressed with zstd.
 
 ## Bronze: every row that arrived
 
@@ -119,9 +125,65 @@ then, also those of tables that were set aside, and commits what they change in 
 builds run at once, the catalog refuses the second. A load that needs several commits notes on all
 but the last that more is to come, and the history is not built from half a load.
 
-**Numbers.** `history/numbers.py` has the daily numbers as SQL. Each query gets the pairs of a day
-and a moment it is known at, so the numbers of a day on every morning since are one query. A day
-is a day in Kyiv; everything is stored in UTC.
+## Warehouse: what the numbers are
+
+`mlh dbt build` makes it from the history. Analysts and reports use `marts`:
+
+| Table                                          | One row for                                                                      |
+| ---------------------------------------------- | -------------------------------------------------------------------------------- |
+| `daily_numbers`                                | every day, with its 20 numbers as they are known now                             |
+| `daily_numbers_as_known`                       | every day on every morning since: what a report would have said then             |
+| `sales_ledger`                                 | every time an item's money changed                                               |
+| `seller_statements`                            | every seller and day: what is paid that evening, and why                         |
+| `fct_sales`                                    | every item sold, as it is known now                                              |
+| `fct_deliveries`                               | every parcel                                                                     |
+| `fct_sessions`                                 | every visit; half an hour without an event ends it, and so does midnight         |
+| `dim_offers`                                   | every offer in every state it has been in, a slowly changing dimension of type 2 |
+| `dim_products`, `dim_sellers`, `dim_customers` | every product, seller and customer, as they are now                              |
+| `dim_dates`                                    | every day of the calendar                                                        |
+
+`prep` has what these are made from:
+
+```mermaid
+flowchart LR
+    history[(history)] --> rates[commission_rates_by_day] & states[sales_states] & steps[orders, offers, parcels, price lists and clicks by day] & sessions[fct_sessions] & dims[dim_*]
+    rates --> states --> ledger[sales_ledger] --> statements[seller_statements]
+    states --> sales[fct_sales]
+    ledger --> salesday[sales_by_day]
+    salesday & steps --> mornings --> numbers[daily_numbers, daily_numbers_as_known]
+```
+
+**A number is a sum of steps.** The lake took each version of a row for the present one from
+`_known_from` until `_end_known_from`. That makes two steps, +1 at the first moment and -1 at the
+second, for each measure that the version adds to: an order, its turnover, its cost. The steps of
+a day up to some moment add up to what was known of that day at that moment. What there is at the
+end of a day, such as the offers, also adds up over the days before it. The macro `steps` writes
+this for most models. Offers, clicks and commission rates have a rule of their own, which their
+files explain.
+
+**A run adds what has become known since the last one.** What was known at some moment never
+changes, so the tables of steps, the ledger and the mornings only grow. A run asks its own table
+for the last moment in it, takes that moment again as a whole, because another source may have
+been loaded in it, and adds everything after it. If it dies between deleting and adding, the next
+one starts a little earlier. `fct_sessions` is made anew for the days that something new is known
+about. `sales_states` and the tables that say how things are now are made anew every time.
+
+That rests on one thing: nothing may become known afterwards at a moment that has been taken
+already. A load that reaches the history only after a later load of another table would be such a
+thing, so `mlh dbt` refuses to build before `mlh build` has taken it in.
+
+**Nothing is made from what does not add up.** dbt tests a table before it makes the next ones
+from it. The ledger has to add up to the sales as they are known now, or there are no statements.
+The tables by day have to add up to the history, or there are no daily numbers.
+
+**Money is in whole kopecks.** The commission is rounded for each item, because it is charged for
+each item. So all statements together add up to the commission of all days, to the kopeck.
+
+A day is a day in Kyiv, and everything is stored in UTC. Only the macros in `macros/time.sql` know
+how to get from one to the other, and there Trino and Redshift get different SQL.
+
+**Trino** has a catalog for every warehouse, with the same name. `mlh prepare` and `mlh dbt`
+create it when it is not there, because Trino keeps its catalogs in its container.
 
 ## Two clocks
 
@@ -233,6 +295,17 @@ half way is played again and sends them again, which the loads have to cope with
 
 A column added to a contract is added to the Iceberg tables by the next load and the next build,
 empty in the rows and versions from before.
+
+## Adding a number
+
+1. Write its steps in one of the models by day in `warehouse/models/prep`, or in a new one, and
+   say in `the_steps_add_up_to_what_is_known_now.sql` what they have to add up to.
+2. Name it in `numbers_by_table` in `macros/numbers.sql`. Both tables of daily numbers have it
+   then. Describe it in `marts.yml`.
+3. Let the simulator say what is right: a field of `Truth` in `shop/day.py`, and the second
+   bookkeeper in `tests/support`.
+4. `uv run mlh dbt build --full-refresh`, since a number of the past is new as well, and
+   `uv run mlh check truth`.
 
 ## Adding a source
 

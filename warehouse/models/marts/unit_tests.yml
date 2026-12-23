@@ -1,0 +1,95 @@
+version: 2
+
+unit_tests:
+  - name: whatever_changes_about_an_item_is_one_more_entry
+    description: >
+      The first item was sold, its commission was corrected, and it was returned. The second was
+      cancelled, and the third was removed from its order.
+    model: sales_ledger
+    overrides: &from_the_beginning
+      macros: {is_incremental: false}
+    given:
+      - input: ref('sales_states')
+        rows:
+          - {item_id: 1, day: 2026-09-25, quantity: 1, turnover: 100, turnover_kept: 100, commission: 10, known_from: 2026-09-25 21:00:00 UTC, known_to: 2026-09-26 21:00:00 UTC}
+          - {item_id: 1, day: 2026-09-25, quantity: 1, turnover: 100, turnover_kept: 100, commission: 8, known_from: 2026-09-26 21:00:00 UTC, known_to: 9999-01-01 00:00:00 UTC}
+          - {item_id: 2, day: 2026-09-25, quantity: 2, turnover: 50, turnover_kept: 50, commission: 5, known_from: 2026-09-25 21:00:00 UTC, known_to: 2026-09-26 21:00:00 UTC}
+          - {item_id: 2, day: 2026-09-25, quantity: 2, turnover: 50, turnover_kept: 0, commission: 0, known_from: 2026-09-26 21:00:00 UTC, known_to: 9999-01-01 00:00:00 UTC}
+          - {item_id: 3, day: 2026-09-25, quantity: 1, turnover: 30, turnover_kept: 30, commission: 3, known_from: 2026-09-25 21:00:00 UTC, known_to: 2026-09-26 21:00:00 UTC}
+      - input: source('history', 'returns')
+        rows:
+          - {order_item_id: 1, refund_amount: 100, created_at: 2026-09-28 09:00:00 UTC, _known_from: 2026-09-28 21:00:00 UTC}
+    expect:
+      rows:
+        - {known_at: 2026-09-25 21:00:00 UTC, day: 2026-09-25, reason: sold, item_id: 1, quantity: 1, turnover: 100, turnover_kept: 100, commission: 10, refund: 0}
+        - {known_at: 2026-09-25 21:00:00 UTC, day: 2026-09-25, reason: sold, item_id: 2, quantity: 2, turnover: 50, turnover_kept: 50, commission: 5, refund: 0}
+        - {known_at: 2026-09-25 21:00:00 UTC, day: 2026-09-25, reason: sold, item_id: 3, quantity: 1, turnover: 30, turnover_kept: 30, commission: 3, refund: 0}
+        - {known_at: 2026-09-26 21:00:00 UTC, day: 2026-09-25, reason: commission corrected, item_id: 1, quantity: 0, turnover: 0, turnover_kept: 0, commission: -2, refund: 0}
+        - {known_at: 2026-09-26 21:00:00 UTC, day: 2026-09-25, reason: cancelled, item_id: 2, quantity: 0, turnover: 0, turnover_kept: -50, commission: -5, refund: 0}
+        - {known_at: 2026-09-26 21:00:00 UTC, day: 2026-09-25, reason: removed, item_id: 3, quantity: -1, turnover: -30, turnover_kept: -30, commission: -3, refund: 0}
+        - {known_at: 2026-09-28 21:00:00 UTC, day: 2026-09-28, reason: returned, item_id: 1, quantity: 0, turnover: 0, turnover_kept: 0, commission: 0, refund: 100}
+
+  - name: what_becomes_known_later_goes_into_a_later_statement
+    model: seller_statements
+    given:
+      - input: ref('sales_ledger')
+        rows:
+          - {seller_id: 1, day: 2026-09-25, known_at: 2026-09-25 21:00:00 UTC, turnover_kept: 100, commission: 10, refund: 0}
+          - {seller_id: 1, day: 2026-09-25, known_at: 2026-09-25 21:00:00 UTC, turnover_kept: 50, commission: 5, refund: 0}
+          # Known a moment after midnight, so the statement of the 25th has gone out.
+          - {seller_id: 1, day: 2026-09-25, known_at: 2026-09-25 21:00:00.000001 UTC, turnover_kept: -50, commission: -5, refund: 0}
+          - {seller_id: 1, day: 2026-09-26, known_at: 2026-09-26 21:00:00 UTC, turnover_kept: 20, commission: 2, refund: 0}
+          - {seller_id: 1, day: 2026-09-26, known_at: 2026-09-26 21:00:00 UTC, turnover_kept: 0, commission: 0, refund: 100}
+    expect:
+      rows:
+        - {seller_id: 1, statement_day: 2026-09-25, sold_that_day: 150, earlier_days_corrected: 0, refunded: 0, commission: 15, to_pay: 135}
+        - {seller_id: 1, statement_day: 2026-09-26, sold_that_day: 20, earlier_days_corrected: -50, refunded: 100, commission: -3, to_pay: -127}
+
+  - name: offers_add_up_over_days_and_orders_do_not
+    model: daily_numbers_as_known
+    overrides: *from_the_beginning
+    given:
+      - input: ref('mornings')
+        rows:
+          - {day: 2026-09-25, known_at: 2026-09-25 21:00:00 UTC}
+          - {day: 2026-09-26, known_at: 2026-09-26 21:00:00 UTC}
+      - input: ref('orders_by_day')
+        rows:
+          - {day: 2026-09-25, known_at: 2026-09-25 21:00:00 UTC, orders_placed: 5, orders_cancelled: 0}
+          - {day: 2026-09-25, known_at: 2026-09-26 21:00:00 UTC, orders_placed: 1, orders_cancelled: 0}
+      - input: ref('offers_by_day')
+        rows:
+          # There were offers before the first order.
+          - {day: 2026-09-01, known_at: 2026-09-25 21:00:00 UTC, offers: 100, offers_on_sale: 90, price_total: 1000}
+          - {day: 2026-09-26, known_at: 2026-09-26 21:00:00 UTC, offers: -1, offers_on_sale: 0, price_total: -10}
+      - input: ref('sales_by_day')
+        rows: []
+      - input: ref('parcels_by_day')
+        rows: []
+      - input: ref('price_lists_by_day')
+        rows: []
+      - input: ref('clicks_by_day')
+        rows: []
+    expect:
+      rows:
+        - {day: 2026-09-25, known_at: 2026-09-25 21:00:00 UTC, orders_placed: 5, turnover: 0, offers: 100, offers_on_sale: 90, price_total: 1000}
+        - {day: 2026-09-25, known_at: 2026-09-26 21:00:00 UTC, orders_placed: 6, turnover: 0, offers: 100, offers_on_sale: 90, price_total: 1000}
+        - {day: 2026-09-26, known_at: 2026-09-26 21:00:00 UTC, orders_placed: 0, turnover: 0, offers: 99, offers_on_sale: 90, price_total: 990}
+
+  - name: half_an_hour_without_an_event_or_midnight_ends_a_session
+    model: fct_sessions
+    overrides: *from_the_beginning
+    given:
+      - input: source('history', 'clicks')
+        rows:
+          - {event_id: a, visitor_id: 1, type: search, happened_at: 2026-09-25 09:00:00 UTC, _known_from: 2026-09-25 21:00:00 UTC}
+          - {event_id: b, visitor_id: 1, type: view_product, happened_at: 2026-09-25 09:30:00 UTC, _known_from: 2026-09-26 21:00:00 UTC}
+          - {event_id: c, visitor_id: 1, type: search, happened_at: 2026-09-25 10:00:01 UTC, _known_from: 2026-09-25 21:00:00 UTC}
+          - {event_id: d, visitor_id: 1, type: search, happened_at: 2026-09-25 20:59:59 UTC, _known_from: 2026-09-25 21:00:00 UTC}
+          - {event_id: e, visitor_id: 1, type: purchase, happened_at: 2026-09-25 21:00:00 UTC, order_id: 7, _known_from: 2026-09-26 21:00:00 UTC}
+    expect:
+      rows:
+        - {day: 2026-09-25, session_number: 1, began_at: 2026-09-25 09:00:00 UTC, ended_at: 2026-09-25 09:30:00 UTC, events: 2, searches: 1, product_views: 1, known_at: 2026-09-26 21:00:00 UTC}
+        - {day: 2026-09-25, session_number: 2, began_at: 2026-09-25 10:00:01 UTC, ended_at: 2026-09-25 10:00:01 UTC, events: 1, searches: 1, product_views: 0, known_at: 2026-09-25 21:00:00 UTC}
+        - {day: 2026-09-25, session_number: 3, began_at: 2026-09-25 20:59:59 UTC, ended_at: 2026-09-25 20:59:59 UTC, events: 1, searches: 1, product_views: 0, known_at: 2026-09-25 21:00:00 UTC}
+        - {day: 2026-09-26, session_number: 1, began_at: 2026-09-25 21:00:00 UTC, ended_at: 2026-09-25 21:00:00 UTC, events: 1, searches: 0, product_views: 0, known_at: 2026-09-26 21:00:00 UTC}

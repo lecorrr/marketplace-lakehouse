@@ -9,6 +9,15 @@ updates:
     groups:
       python:
         patterns: ["*"]
+  - package-ecosystem: uv
+    directory: /warehouse
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      dbt:
+        patterns: ["*"]
   - package-ecosystem: github-actions
     directory: /
     schedule:

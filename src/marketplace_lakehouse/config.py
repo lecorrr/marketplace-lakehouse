@@ -43,6 +43,11 @@ class Settings(BaseSettings):
     catalog_encryption_key: SecretStr
     warehouse: str = "marketplace"
 
+    # Trino, for SQL over the lake. It runs inside Compose too.
+    trino_host: str = "127.0.0.1"
+    trino_port: int = 58080
+    trino_catalog_url: str = "http://catalog:8181"
+
     # Change capture. The connector runs inside Compose and sees the shop under another address.
     kafka_bootstrap: str = "127.0.0.1:59092"
     connect_url: str = "http://127.0.0.1:58083"

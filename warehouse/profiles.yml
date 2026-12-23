@@ -1,0 +1,26 @@
+# `mlh dbt` fills in the variables from the project's settings. The defaults are those of
+# compose.yaml, so that `uv run --project warehouse dbt` works on its own too.
+marketplace:
+  target: "{{ env_var('MLH_DBT_TARGET', 'trino') }}"
+  outputs:
+    trino:
+      type: trino
+      method: none
+      user: dbt
+      host: "{{ env_var('MLH_TRINO_HOST', '127.0.0.1') }}"
+      port: "{{ env_var('MLH_TRINO_PORT', '58080') | int }}"
+      http_scheme: http
+      database: "{{ env_var('MLH_WAREHOUSE', 'marketplace') }}"
+      schema: marts
+      threads: 4
+    # There is no Redshift yet. Until then this is for writing down what it would be told, see
+    # docs/decisions/0014-dbt-on-trino-here-and-on-redshift-later.md.
+    redshift:
+      type: redshift
+      host: "{{ env_var('MLH_REDSHIFT_HOST', '') }}"
+      port: 5439
+      user: "{{ env_var('MLH_REDSHIFT_USER', '') }}"
+      password: "{{ env_var('MLH_REDSHIFT_PASSWORD', '') }}"
+      dbname: "{{ env_var('MLH_WAREHOUSE', 'marketplace') }}"
+      schema: marts
+      threads: 4

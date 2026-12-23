@@ -54,8 +54,10 @@ def prepare_warehouse(settings: Settings) -> None:
 
 
 def drop_tables(catalog: Catalog) -> None:
-    """Deletes every table in the warehouse and its files."""
+    """Deletes every table in the warehouse and its files, and the views."""
     for namespace in catalog.list_namespaces():
+        for view in catalog.list_views(namespace):
+            catalog.drop_view(view)
         for table in catalog.list_tables(namespace):
             catalog.purge_table(table)
         catalog.drop_namespace(namespace)

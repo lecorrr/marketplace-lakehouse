@@ -1,0 +1,278 @@
+version: 2
+
+models:
+  - name: dim_dates
+    description: The calendar, from the year of the first order to the end of the year after the last.
+    columns:
+      - name: day
+        data_tests: [unique, not_null]
+      - name: week_begins_on
+        description: A Monday.
+      - name: month_begins_on
+      - name: year
+      - name: weekday
+        description: 1 is Monday, 7 is Sunday.
+
+  - name: dim_sellers
+    description: Who sells on the marketplace.
+    columns:
+      - name: seller_id
+        data_tests: [unique, not_null]
+      - name: name
+      - name: city
+      - name: status
+      - name: joined_on
+
+  - name: dim_customers
+    description: Who buys. Names and phone numbers stay in the shop's database.
+    columns:
+      - name: customer_id
+        data_tests: [unique, not_null]
+      - name: city
+      - name: registered_on
+
+  - name: dim_products
+    description: What can be sold. Several sellers can offer the same product.
+    columns:
+      - name: product_id
+        data_tests: [unique, not_null]
+      - name: name
+      - name: brand
+      - name: category_id
+      - name: category
+        data_tests: [not_null]
+
+  - name: dim_offers
+    description: >
+      Every offer in every state it has been in, a slowly changing dimension of type 2. The offer
+      at some moment is the row with `valid_from <= moment` and `valid_to > moment` or none.
+    data_tests:
+      - one_row_per:
+          arguments:
+            columns: [offer_id, valid_from]
+    columns:
+      - name: offer_id
+        data_tests: [not_null]
+      - name: product_id
+      - name: seller_id
+      - name: price
+      - name: old_price
+        description: Before a discount; null when the seller shows none.
+      - name: stock
+      - name: status
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [active, paused, removed]
+      - name: valid_from
+      - name: valid_to
+        description: Null while the offer still is like this.
+      - name: is_present
+
+  - name: fct_sales
+    description: >
+      One row for every item sold, as it is known now. For what was known before, and for what
+      changed when, use `sales_ledger`.
+    columns:
+      - name: item_id
+        data_tests: [unique, not_null]
+      - name: order_id
+      - name: day
+        description: Of the order, in Kyiv.
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_dates')
+                field: day
+      - name: placed_at
+      - name: product_id
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_products')
+                field: product_id
+      - name: offer_id
+      - name: seller_id
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_sellers')
+                field: seller_id
+      - name: customer_id
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_customers')
+                field: customer_id
+      - name: status
+        description: Of the order.
+      - name: payment_method
+      - name: delivery_method
+      - name: delivery_city
+      - name: cancelled_at
+      - name: quantity
+      - name: unit_price
+      - name: turnover
+        description: What was ordered, cancelled or not.
+      - name: turnover_kept
+        description: The same, and zero if the order was cancelled.
+      - name: commission_percent
+        description: The rate in force on the day of the order.
+      - name: commission
+        description: The marketplace's share of what was kept, in whole kopecks for each item.
+      - name: refund
+        description: What the customer got back for returned goods.
+      - name: return_reason
+
+  - name: sales_ledger
+    description: >
+      One entry for each time an item's money changed, in the order it became known. Entries are
+      never changed. Up to some moment they add up to what was known then, up to now to
+      `fct_sales`.
+    data_tests:
+      - one_row_per:
+          arguments:
+            columns: [item_id, known_at, reason]
+    columns:
+      - name: known_at
+        description: Since when the lake has known it.
+        data_tests: [not_null]
+      - name: day
+        description: Of the order, or of the return, in Kyiv.
+        data_tests: [not_null]
+      - name: reason
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [sold, cancelled, commission corrected, returned, removed]
+      - name: item_id
+      - name: order_id
+      - name: product_id
+      - name: seller_id
+      - name: customer_id
+      - name: quantity
+      - name: turnover
+      - name: turnover_kept
+      - name: commission
+      - name: refund
+
+  - name: seller_statements
+    description: >
+      What a seller is told at the end of each day, and paid. A statement is never written again:
+      what is cancelled or corrected later is in the statement of the day it became known.
+    data_tests:
+      - one_row_per:
+          arguments:
+            columns: [seller_id, statement_day]
+    columns:
+      - name: seller_id
+      - name: statement_day
+      - name: sold_that_day
+      - name: earlier_days_corrected
+        description: Orders of earlier days that were cancelled, or heard of late.
+      - name: refunded
+      - name: commission
+      - name: to_pay
+        description: Below zero if more was taken back than sold.
+
+  - name: daily_numbers
+    description: One row for every day that is over, with its numbers as they are known now.
+    columns:
+      - name: day
+        description: In Kyiv, from midnight to midnight.
+        data_tests: [unique, not_null]
+      - name: known_at
+        description: The last moment at which anything became known, the same in all rows.
+      - name: orders_placed
+        description: On that day, cancelled later or not.
+      - name: orders_cancelled
+        description: On that day, whenever they were placed.
+      - name: items_sold
+        description: Pieces in the orders of that day, cancelled later or not.
+      - name: turnover
+        description: What was ordered on that day, cancelled later or not.
+      - name: turnover_kept
+        description: The same without the orders that have been cancelled since.
+      - name: commission
+        description: The marketplace's share of what was kept, at the rates in force on that day.
+      - name: refunds
+        description: For goods that came back on that day.
+      - name: offers
+        description: At the end of the day.
+      - name: offers_on_sale
+        description: Of these, the active ones.
+      - name: price_total
+        description: The prices of all offers at the end of the day, added up.
+      - name: parcels_accepted
+        description: By the delivery company, on that day.
+      - name: delivery_cost
+        description: Of the parcels accepted on that day.
+      - name: parcels_delivered
+        description: On that day, whenever they were accepted.
+      - name: products_listed
+        description: Lines in the price lists for that day that count.
+      - name: prices_listed
+        description: The prices in these lines, added up.
+      - name: visitors
+        description: Who did anything on the site on that day, each counted once.
+      - name: searches
+      - name: product_views
+      - name: added_to_cart
+      - name: purchases
+
+  - name: daily_numbers_as_known
+    description: >
+      The same numbers on every morning since the day: what a report would have said then. Rows are
+      never changed.
+    data_tests:
+      - one_row_per:
+          arguments:
+            columns: [day, known_at]
+    columns:
+      - name: day
+      - name: known_at
+        description: Midnight in Kyiv, up to which everything known counts.
+
+  - name: fct_deliveries
+    description: >
+      One row for every parcel a seller has sent. Only one delivery company tells what became of
+      its parcels, so the others have no times and no cost.
+    columns:
+      - name: shipment_id
+        data_tests: [unique, not_null]
+      - name: order_id
+      - name: seller_id
+      - name: carrier
+      - name: tracking_number
+      - name: status
+      - name: sent_at
+      - name: accepted_at
+      - name: delivered_at
+      - name: hours_on_the_way
+      - name: weight_g
+      - name: cost
+
+  - name: fct_sessions
+    description: >
+      What a visitor did in one go. Half an hour without an event ends a session, and so does
+      midnight in Kyiv.
+    data_tests:
+      - one_row_per:
+          arguments:
+            columns: [day, visitor_id, session_number]
+    columns:
+      - name: day
+      - name: visitor_id
+      - name: session_number
+        description: The first of the day is 1.
+      - name: device
+      - name: began_at
+      - name: ended_at
+      - name: events
+      - name: searches
+      - name: product_views
+      - name: added_to_cart
+      - name: order_id
+        description: If it ended in an order.
+      - name: known_at
+        description: Since when all of it is known.

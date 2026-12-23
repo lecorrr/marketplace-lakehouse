@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime
 from functools import cached_property
 from typing import Any
 
@@ -23,16 +23,13 @@ from marketplace_lakehouse.checks.truth import TruthCheck, compare_with_truth
 from marketplace_lakehouse.clock import Clock
 from marketplace_lakehouse.config import Settings
 from marketplace_lakehouse.contracts import SOURCES, Source, TableContract, load_contracts
-from marketplace_lakehouse.errors import ContractError, LakehouseError
-from marketplace_lakehouse.history.build import Built, behind, build_history
-from marketplace_lakehouse.history.numbers import (
-    Numbers,
-    daily_numbers,
-    midnight_after,
-    shop_at,
-)
+from marketplace_lakehouse.dbt import DbtRun, forget_runs, run_dbt
+from marketplace_lakehouse.errors import ContractError, LakeError, LakehouseError
+from marketplace_lakehouse.history.build import Built, Progress, build_history, progress
+from marketplace_lakehouse.history.moments import shop_at
 from marketplace_lakehouse.history.tables import HISTORY, versions_of
 from marketplace_lakehouse.lake.bronze import bronze_tables, set_aside
+from marketplace_lakehouse.lake.trino import Trino
 from marketplace_lakehouse.lake.warehouse import connect, drop_tables, prepare_warehouse
 from marketplace_lakehouse.loads.batch import load_tables
 from marketplace_lakehouse.loads.changes import load_changes
@@ -40,6 +37,7 @@ from marketplace_lakehouse.loads.events import load_events
 from marketplace_lakehouse.loads.parcels import load_parcels
 from marketplace_lakehouse.loads.price_lists import load_price_lists
 from marketplace_lakehouse.loads.result import Loaded
+from marketplace_lakehouse.marts import numbers_as_known, numbers_of, statements_of
 from marketplace_lakehouse.shop.database import drop_shop, prepare_shop
 from marketplace_lakehouse.shop.simulation import Simulation
 from marketplace_lakehouse.sources.capture import ChangeCapture
@@ -74,6 +72,13 @@ class Lab:
         return connect(self.settings)
 
     @cached_property
+    def trino(self) -> Trino:
+        """With this lab's catalog, which it does not have if its container is a new one."""
+        trino = Trino(self.settings)
+        trino.create_catalog()
+        return trino
+
+    @cached_property
     def inbox(self) -> Inbox:
         return Inbox(self.settings)
 
@@ -83,6 +88,7 @@ class Lab:
         create_clicks_topic(self.settings)
         self.inbox.create()
         prepare_warehouse(self.settings)
+        self.trino.create_catalog()
 
     def remove(self) -> None:
         """Deletes this lab's shop, topics, files and tables."""
@@ -91,6 +97,8 @@ class Lab:
         delete_topics(self.settings)
         self.inbox.empty()
         drop_tables(self.catalog)
+        self.trino.drop_catalog()
+        forget_runs(self.settings)
 
     def start_over(self) -> None:
         self.inbox.create()
@@ -204,15 +212,40 @@ class Lab:
 
     def behind(self) -> list[str]:
         """The tables whose history does not have everything that was loaded."""
-        return [name for name, c in self.contracts.items() if behind(self.catalog, c)]
+        return [name for name, table in self._progress().items() if table.waiting]
 
-    def numbers(self, day: date, *, live: bool = False) -> Numbers:
-        """The numbers of a day as they were known at each midnight of the month after it, and as
-        they are known now."""
-        now = self.clock(live=live).now()
-        midnights = (midnight_after(day + timedelta(days=n)) for n in range(31))
-        moments = [midnight for midnight in midnights if midnight < now]
-        return daily_numbers(self.catalog, self.contracts, [day], [*moments, now])
+    def _progress(self) -> dict[str, Progress]:
+        return {name: progress(self.catalog, c) for name, c in self.contracts.items()}
+
+    def run_dbt(self, *arguments: str, quiet: bool = False) -> DbtRun:
+        """Makes the warehouse's tables from the history, or whatever else dbt is asked for."""
+        if {"build", "run"} & {*arguments}:
+            self._refuse_gaps()
+        self.trino.create_catalog()
+        return run_dbt(self.settings, arguments, quiet=quiet)
+
+    def _refuse_gaps(self) -> None:
+        """The warehouse writes down once what was known at a moment. A load that is taken in only
+        after a later one of another table would be missing there for good."""
+        tables = self._progress()
+        furthest = max((t.built_to for t in tables.values() if t.built_to), default=None)
+        late = [
+            name
+            for name, table in tables.items()
+            if table.waiting and furthest and table.waiting < furthest
+        ]
+        if late:
+            raise LakeError(
+                f"the history lacks a load of {', '.join(late)}, and has later ones of other "
+                "tables: `mlh build` brings it up to date"
+            )
+
+    def numbers(self, day: date) -> dict[datetime, dict[str, object]]:
+        """The numbers of a day by the moments they were known at: every morning since, and now."""
+        return numbers_of(self.trino, day)
+
+    def statements(self, seller: int) -> list[dict[str, Any]]:
+        return statements_of(self.trino, seller)
 
     def shop_at(self, moment: datetime, known_at: datetime | None) -> dict[str, object]:
         return shop_at(self.catalog, self.contracts, moment, known_at)
@@ -246,14 +279,16 @@ class Lab:
         return check_history(self.catalog, self.contracts)
 
     def compare_with_truth(self) -> list[TruthCheck]:
-        """At every moment at which every source was loaded."""
+        """On every morning on which every source was loaded."""
         loaded = self._moments_loaded()
         known = self.simulation.what_was_known()
-        return compare_with_truth(
-            self.catalog,
-            self.contracts,
-            {moment: numbers for moment, numbers in known.items() if moment in loaded},
-        )
+        happened = {morning: numbers for morning, numbers in known.items() if morning in loaded}
+        counted = numbers_as_known(self.trino)
+        if happened and max(happened) not in counted:
+            raise LakeError(
+                "the warehouse is behind the lake: `mlh dbt build` brings it up to date"
+            )
+        return compare_with_truth(happened, counted)
 
     def _moments_loaded(self) -> set[datetime]:
         clock = self.clock()

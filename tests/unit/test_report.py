@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from datetime import UTC, date, datetime
 from decimal import Decimal
 
@@ -12,6 +13,7 @@ from marketplace_lakehouse.checks.history import HistoryReport
 from marketplace_lakehouse.checks.source import Comparison
 from marketplace_lakehouse.checks.truth import TruthCheck
 from marketplace_lakehouse.compare import LoadOutcome
+from marketplace_lakehouse.dbt import DbtRun
 from marketplace_lakehouse.shop.day import Truth
 from marketplace_lakehouse.sources.capture import Slot
 
@@ -90,9 +92,21 @@ def test_wrong_numbers_come_first_and_not_all_of_them(capsys: Print) -> None:
     assert len(lines) == 21
     assert lines[0] == (
         "commission of 2026-09-26, asked at 2026-09-28 00:00: "
-        "210,513.37 is right, nothing in the lake"
+        "210,513.37 is right, nothing in the warehouse"
     )
     assert lines[-1].startswith("1 of 31 numbers are right, asked at each of 2 midnights")
+
+
+def test_what_dbt_has_done(capsys: Print) -> None:
+    done = {("model", "success"): 21, ("test", "pass"): 36}
+    report.print_dbt(DbtRun(True, Counter(done)), 12.34)
+    gone_wrong = {("model", "error"): 1, ("test", "fail"): 2, ("model", "skipped"): 3}
+    report.print_dbt(DbtRun(False, Counter(done | gone_wrong)), 5)
+
+    assert printed(capsys) == [
+        "warehouse: 21 models built and 36 tests passed in 12.3 s",
+        "warehouse: 21 models built and 36 tests passed in 5.0 s, 6 FAILED or skipped",
+    ]
 
 
 @pytest.mark.parametrize(

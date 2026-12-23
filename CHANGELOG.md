@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.4.0 (2026-12-23)
+
+The warehouse: dbt models on Trino, kept like a ledger.
+
+- `mlh dbt build` makes it from the history: the numbers of every day as they are known now and as
+  they were on every morning since, the items sold, the deliveries and the visits, the products,
+  sellers and customers, and the offers in every state they have been in. dbt tests each table
+  before it makes the next ones from it.
+- `sales_ledger` has an entry for every time an item's money changed, and no entry is ever
+  changed. `seller_statements` is what each seller is told and paid in the evening, and
+  `mlh statements 20` shows it. What is cancelled or corrected later is in a later statement.
+- The daily numbers are defined in the dbt models and nowhere else. `mlh numbers` and
+  `mlh check truth` read them there and need `mlh dbt build` first.
+- The commission is rounded to whole kopecks for each item, and no longer once for the day.
+- Trino 484 is a new service and needs up to 3 GB of memory. dbt has an environment of its own in
+  `warehouse`, which `make install` installs too.
+- The models are written for Amazon Redshift as well. A test runs what Redshift would be told in
+  DuckDB, and every row has to be the same as on Trino.
+- `mlh numbers` has no `--live` any more. The warehouse says itself as of when its numbers are.
+
+A shop opened by 0.3.0 can stay open: after the update `uv run mlh dbt build` makes its warehouse.
+
 ## 0.3.0 (2026-12-22)
 
 The history: any number as of any moment, as it was and as we knew it.

@@ -1,0 +1,13 @@
+selectors:
+  - name: everything_with_data
+    description: >
+      What `dbt build` does unless something is selected: all models and the tests of their data.
+      The unit tests are for changes to the models: `dbt test --select test_type:unit`.
+    default: true
+    definition:
+      union:
+        - method: fqn
+          value: "*"
+        - exclude:
+            - method: test_type
+              value: unit

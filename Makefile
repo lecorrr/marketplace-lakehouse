@@ -6,7 +6,7 @@
 unexport PYTHONPATH
 
 help:
-	@echo "install      install the dependencies from uv.lock"
+	@echo "install      install the dependencies from both uv.lock files"
 	@echo "env          write .env with generated passwords, or add what is missing in it"
 	@echo "up           start the services and wait until they are healthy"
 	@echo "down         stop the services (the data is kept)"
@@ -19,6 +19,7 @@ help:
 
 install:
 	uv sync --locked
+	uv sync --locked --project warehouse
 
 env:
 	@./scripts/add-missing-settings.sh .env.example .env

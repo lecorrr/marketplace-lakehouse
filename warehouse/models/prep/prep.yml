@@ -1,0 +1,21 @@
+version: 2
+
+models:
+  - name: commission_rates_by_day
+    description: The rate of each category on each day of sales, and when it was taken for the right one.
+  - name: sales_states
+    description: Every item sold in every state in which the lake has known it, and when it did.
+    data_tests:
+      - one_row_per:
+          arguments:
+            columns: [item_id, known_from]
+  - name: mornings
+    description: Every day that is over, with the midnight that ended it.
+  - name: sales_by_day
+    description: What became known about the sales of a day, and when. The tables below are like it.
+  - name: orders_by_day
+  - name: offers_by_day
+    description: What came to the offers and went on each day. Added up over the days it is what there was.
+  - name: parcels_by_day
+  - name: price_lists_by_day
+  - name: clicks_by_day

@@ -11,13 +11,16 @@ price lists its sellers send as CSV and Excel files.
 
 From what was loaded the lake makes a history that can answer for any moment: what the offers cost
 at five past two last Friday, or which commission a report said on Monday and which one is right.
+From the history dbt makes the warehouse: the numbers of every day, a star schema, and the ledger
+that the sellers are paid from.
 
 The simulator knows what really happened on every day, so the lake is not checked against itself.
 Every row of the shop is compared with it, every click and every file is accounted for, and every
 day's orders, commission, visitors, deliveries and prices have to equal the truth, on each evening
 since.
 
-Three of the seven parts are complete. The [roadmap](#roadmap) has all of them.
+Three of the seven parts are complete, and most of two more. The [roadmap](#roadmap) has all of
+them.
 
 ## What was the commission on 26 September?
 
@@ -26,7 +29,7 @@ That depends on the morning you ask:
 | Asked on                               |       27 Sep |       28 Sep |       29 Sep |       30 Sep |
 | -------------------------------------- | -----------: | -----------: | -----------: | -----------: |
 | Turnover, without the cancelled orders | 3,291,653.84 | 3,166,059.88 | 3,166,059.88 | 3,166,059.88 |
-| Commission                             |   217,553.83 |   210,513.37 |   208,649.55 |   208,649.55 |
+| Commission                             |   217,554.08 |   210,513.60 |   208,649.84 |   208,649.84 |
 | Cost of delivery                       |     9,548.00 |     9,603.00 |     9,603.00 |     9,614.73 |
 | Visitors                               |        6,688 |        6,726 |        6,762 |        6,768 |
 
@@ -49,9 +52,36 @@ uv run mlh versions offers 3182                                           # one 
 ```
 
 The simulator also knows what a perfect report would have said on each evening. `mlh check truth`
-asks the lake about every day on every evening since, and in the demo 560 of 560 numbers are
-right. `mlh check history` compares it with the receipts: each of the 3,632 items has to be sold
-at the price that the history has for the offer at that second.
+asks the warehouse about every day on every evening since, and in the demo 560 of 560 numbers are
+right. `mlh check history` compares the lake with the receipts: each of the 3,632 items has to be
+sold at the price that the history has for the offer at that second.
+
+## What is a seller paid?
+
+The sellers get a statement every evening, and their money. So when an order of last week is
+cancelled today, last week's statement cannot be written again. These are three evenings of seller
+20:
+
+| Statement of | Sold that day | Earlier days corrected | Refunded | Commission |     To pay |
+| ------------ | ------------: | ---------------------: | -------: | ---------: | ---------: |
+| 27 Sep       |     61,373.48 |                -389.99 |     0.00 |   4,171.79 |  56,811.70 |
+| 28 Sep       |    107,150.95 |                   0.00 |     0.00 |   6,441.54 | 100,709.41 |
+| 29 Sep       |     60,851.99 |              -6,299.50 | 1,199.00 |   3,493.04 |  49,860.45 |
+
+On the 27th somebody cancelled an order of the day before, and its commission went back with it.
+The rate that was corrected on the 28th gave the seller back 24.68 for two sales of the 26th. On
+the 29th an order was cancelled, and goods came back.
+
+Each time an item's money changes, `sales_ledger` gets one more entry: sold, cancelled, commission
+corrected, returned. No entry is ever changed, as in any bookkeeper's ledger. A statement is the
+sum of what became known that day, so every kopeck is paid once. The entries up to some midnight
+add up to what was known at that midnight, and that is where the table of the commission comes
+from. If the ledger does not add up to the sales, dbt stops before it makes a statement.
+
+```sh
+uv run mlh statements 20                                                  # and every other evening
+docker compose exec trino trino --catalog marketplace --schema marts      # anything else, in SQL
+```
 
 ## What each way of loading misses
 
@@ -112,8 +142,9 @@ Check: rejected
 
 On the third day of a full-size shop 535,000 clicks loaded in 5.5 s, 198,000 price-list lines from
 114 files in 6.9 s and 3,600 parcel updates in 0.5 s, on two cores of a cloud machine that also
-ran all the services. The history took in such a day, 810,000 rows, in 8 s and 1.1 GB of memory.
-What the shop looked like at some moment is known half a second after the question.
+ran all the services. The history took in such a day, 810,000 rows, in 8 s and 1.1 GB of memory,
+and dbt brought the warehouse up to date in less than a minute. What the shop looked like at some
+moment is known half a second after the question.
 
 ## How it works
 
@@ -128,16 +159,17 @@ flowchart LR
     simulator -- price lists --> inbox[(S3: the sellers' inbox)] --> files[File loads]
     batch & changes & events & parcels & files --> bronze[(Iceberg: every row that arrived)]
     bronze -- build --> history[(Iceberg: every version, with its two times)]
-    history --> answers([Any number as of any moment])
-    history --> checks{Checks}
+    history -- dbt on Trino --> marts[(Iceberg: ledger, statements, daily numbers, star schema)]
+    marts --> answers([Any number as of any moment])
+    history & marts --> checks{Checks}
     shop & kafka & carrier & inbox -- everything again --> checks
     simulator -- what really happened --> checks
 ```
 
 - **Nothing lost, nothing doubled.** A load keeps no record of its progress. It asks the table how
   far it goes: the largest time or Kafka offset in the statistics Iceberg keeps for every file.
-  Rows and position are one commit, so they cannot disagree. A test kills loads and builds at two
-  dozen random moments, and the next one always finishes the work.
+  Rows and position are one commit, so they cannot disagree. A test kills loads, builds and runs
+  of dbt at more than two dozen random moments, and the next one always finishes the work.
 - **Two loads at once are safe.** PyIceberg answers a refused commit by trying again, which would
   add the same rows twice. These tables are created with that turned off, and a test makes two
   loads race: one wins, the other says so.
@@ -149,6 +181,14 @@ flowchart LR
   After 30 days of 500,000 offers a build writes 15 MB that way, and
   [58 MB](docs/decisions/0010-the-history-is-made-from-what-was-loaded.md) if the versions are
   partitioned by the day they began.
+- **A number is a sum.** What the lake knew from Monday to Wednesday is an entry of +1 on Monday
+  and one of -1 on Wednesday. So the tables of the warehouse only grow, a run adds what has become
+  known since the last one, and a morning's numbers never have to be kept as a copy of a report.
+- **One definition of every number.** It is in the dbt models. The commands and the checks ask the
+  warehouse and count nothing themselves.
+- **Two engines.** The models are written for Trino and for Amazon Redshift, and the few things
+  the two do not agree on are in macros. What Redshift would be told is also run by DuckDB in a
+  test, translated, and has to give the same rows as Trino. On Redshift itself it has not run yet.
 - **No late rows missed.** `updated_at` is when a transaction started, not when it was committed.
   An incremental load therefore reads only up to the start of the oldest transaction still open.
 - **Personal data stays out.** Names and phone numbers are not in the contracts, so the database
@@ -167,14 +207,14 @@ source, [docs/decisions](docs/decisions) why it is built this way, and
 
 ## Quick start
 
-Needs Docker with Compose 2.24 or newer, [uv](https://docs.astral.sh/uv/) and about 4 GB of free
+Needs Docker with Compose 2.24 or newer, [uv](https://docs.astral.sh/uv/) and about 6 GB of free
 memory.
 
 ```sh
 make install
 make env          # .env with generated passwords
-make up           # PostgreSQL, the object store, the catalog, Kafka, Debezium, the API
-make demo         # a week of a small shop, loaded day by day and checked
+make up           # PostgreSQL, the object store, the catalog, Kafka, Debezium, the API, Trino
+make demo         # a week of a small shop, loaded and built day by day and checked
 make compare      # its offers loaded in three ways
 ```
 
@@ -205,6 +245,7 @@ uv run mlh open --profile small
 uv run mlh advance --days 2
 uv run mlh load       # what is new at the sources, into bronze
 uv run mlh build      # what is new in bronze, into the history
+uv run mlh dbt build  # what is new in the history, into the warehouse, and its tests
 uv run mlh check
 uv run mlh status
 ```
@@ -219,7 +260,11 @@ row, the clicks and the sellers' files included.
   services.
 - `make integration`: every test, against the running services. Loads and builds are killed and
   raced, transactions held open, tables emptied, the replication slot dropped, the topics deleted
-  and files replaced while they are read.
+  and files replaced while they are read. A warehouse that was made day by day has to be the same,
+  row for row, as one that was made at once.
+- `mlh dbt build` runs 37 tests on the data, each before anything else is made from it. Another 13
+  give the models a few rows written by hand: a rate announced and taken back, an offer that ends
+  at midnight, the day in October that has 25 hours.
 
 A second bookkeeper in plain Python goes through everything the simulator sends, row by row, and
 has to arrive at the same truth. Hypothesis sends the parsers whatever it can think of, and leads
@@ -239,8 +284,9 @@ CI runs both, with the same Compose file, then the demo and the comparison.
 | The history's partitions, chosen by measurement                                   | 0.3.0   |
 | Compaction, and old snapshots expired                                             | planned |
 | 4. History: any number as of any moment, "as we knew it then" against "as it was" | 0.3.0   |
-| 5. Warehouse: dbt models on Amazon Redshift, and the same models on Trino         | next    |
-| 6. Operations: Airflow, backfills, freshness and completeness checks, alerts      | planned |
+| 5. Warehouse: dbt models on Trino                                                 | 0.4.0   |
+| The same models on Amazon Redshift                                                | planned |
+| 6. Operations: Airflow, backfills, freshness and completeness checks, alerts      | next    |
 | 7. AWS with Terraform: S3, Glue and Redshift, created and destroyed by a command  | planned |
 
 ## Limits
@@ -248,8 +294,10 @@ CI runs both, with the same Compose file, then the demo and the comparison.
 - The shop and its data are invented. Volumes, prices and habits are plausible, not measured.
 - It is a lab on one machine: one Kafka broker, one database, no replicas, no TLS between
   services.
-- Every load and every build adds files and snapshots, and nothing merges or expires them yet. The
-  time to plan a query grows with them.
+- Every load, every build and every run of dbt adds files and snapshots, and nothing merges or
+  expires them yet. The time to plan a query grows with them.
+- The states that sales have been in are made anew by every run of dbt, not added to. After five
+  days of the full-size shop that is 62,000 rows and 4 s, and it grows with every day.
 - The history has what the loads have seen. A row that is read by watermark twice a day has at
   most two versions a day, whatever happened in between.
 

@@ -144,7 +144,7 @@ def test_the_lake_cannot_read_personal_data(lab: Lab, role: Role) -> None:
         connection.execute("SELECT id, city FROM customers")
         for column in lab.contracts["customers"].not_shared:
             with pytest.raises(psycopg.errors.InsufficientPrivilege):
-                connection.execute(f"SELECT {column} FROM customers")  # noqa: S608
+                connection.execute(f"SELECT {column} FROM customers")
 
 
 @pytest.mark.parametrize("role", ["lake_reader", "lake_cdc"])
@@ -153,7 +153,7 @@ def test_the_lake_cannot_write_to_the_shop(lab: Lab, role: Role) -> None:
         connection.execute("SET default_transaction_read_only = off")
         for contract in lab.contracts_of("shop"):
             with pytest.raises(psycopg.errors.InsufficientPrivilege):
-                connection.execute(f"DELETE FROM {contract.table}")  # noqa: S608
+                connection.execute(f"DELETE FROM {contract.table}")
 
 
 @pytest.mark.parametrize("role", ["lake_reader", "lake_cdc"])

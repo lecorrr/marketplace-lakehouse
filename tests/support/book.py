@@ -60,14 +60,15 @@ class Book:
         that were cancelled, and the marketplace's share of it."""
         kept: dict[date, Decimal] = defaultdict(Decimal)
         share: dict[date, Decimal] = defaultdict(Decimal)
+        kopeck = Decimal("0.01")
         for item in self.rows("order_items"):
             order = self.tables["orders"][item["order_id"]]
             day = order["placed_at"].astimezone(KYIV).date()
             amount = item["quantity"] * item["unit_price"] * (order["cancelled_at"] is None)
             kept[day] += amount
-            share[day] += amount * self._percent(item["product_id"], day) / 100
-        kopeck = Decimal("0.01")
-        return {day: (kept[day], share[day].quantize(kopeck, ROUND_HALF_UP)) for day in kept}
+            charged = amount * self._percent(item["product_id"], day) / 100
+            share[day] += charged.quantize(kopeck, ROUND_HALF_UP)
+        return {day: (kept[day], share[day]) for day in kept}
 
     def _percent(self, product: int, day: date) -> Decimal:
         """The last rate that has taken effect by that day, whenever it was entered."""

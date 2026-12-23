@@ -15,3 +15,6 @@ build/
 .env
 out/
 *.zip
+warehouse/target/
+warehouse/logs/
+warehouse/dbt_packages/

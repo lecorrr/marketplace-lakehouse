@@ -14,11 +14,12 @@ from marketplace_lakehouse.contracts import TableContract, load_contracts
 from marketplace_lakehouse.contracts.bronze import bronze_schema
 from marketplace_lakehouse.errors import ConcurrentLoadError, LakeError
 from marketplace_lakehouse.history import build
-from marketplace_lakehouse.history.build import Built, behind, build_history
+from marketplace_lakehouse.history.build import Built, Progress, build_history, progress
 from marketplace_lakehouse.history.events import new_events
 from marketplace_lakehouse.history.tables import open_history, present_rows, versions_of
 from marketplace_lakehouse.history.versions import merge
-from marketplace_lakehouse.lake.bronze import UNFINISHED, open_bronze, set_aside
+from marketplace_lakehouse.lake.bronze import UNFINISHED, bronze_tables, open_bronze, set_aside
+from marketplace_lakehouse.lake.tables import moment
 
 CONTRACTS = load_contracts()
 CATEGORIES, OFFERS, CLICKS = (CONTRACTS[name] for name in ("categories", "offers", "clicks"))
@@ -69,9 +70,9 @@ def lives(catalog: Catalog) -> pa.Table:
 
 def test_a_build_takes_each_load_once(catalog: Catalog) -> None:
     load(catalog, OFFERS, [offer(1, 10, 1), offer(2, 20, 2)])
-    assert behind(catalog, OFFERS)
+    assert progress(catalog, OFFERS).waiting
     assert build_history(catalog, OFFERS, Clock()) == Built("offers", added=2)
-    assert not behind(catalog, OFFERS)
+    assert progress(catalog, OFFERS).waiting is None
     assert build_history(catalog, OFFERS, Clock()) == Built("offers")
 
     load(catalog, OFFERS, [offer(1, 11, 3)])
@@ -82,15 +83,27 @@ def test_a_build_takes_each_load_once(catalog: Catalog) -> None:
     assert present_rows(catalog, OFFERS)["id"].to_pylist() == [1]
 
 
+def test_how_far_a_history_has_come(catalog: Catalog) -> None:
+    assert progress(catalog, OFFERS) == Progress(built_to=None, waiting=None)
+    load(catalog, OFFERS, [offer(1, 10, 1)])
+    build_history(catalog, OFFERS, Clock())
+    load(catalog, OFFERS, [offer(1, 11, 2)])
+    load(catalog, OFFERS, [offer(1, 12, 3)])
+
+    (bronze,) = bronze_tables(catalog, OFFERS)
+    first, second, _ = sorted(bronze.stamps_after(None))
+    assert progress(catalog, OFFERS) == Progress(moment(first), moment(second))
+
+
 def test_a_load_that_changes_nothing_is_taken_in_too(catalog: Catalog) -> None:
     row = {"id": 1, "name": "Аудіо", "updated_at": NOON, "_mode": "full", "_as_of": NOON}
     load(catalog, CATEGORIES, [row])
     build_history(catalog, CATEGORIES, Clock())
     load(catalog, CATEGORIES, [row])
-    assert behind(catalog, CATEGORIES)
+    assert progress(catalog, CATEGORIES).waiting
 
     assert build_history(catalog, CATEGORIES, Clock()) == Built("categories")
-    assert not behind(catalog, CATEGORIES)
+    assert progress(catalog, CATEGORIES).waiting is None
 
 
 def test_what_has_ended_is_never_written_again(catalog: Catalog) -> None:
@@ -222,7 +235,7 @@ def test_many_events_are_taken_in_parts(catalog: Catalog, monkeypatch: pytest.Mo
     assert parts == [2, 2, 1]
     events = open_history(catalog, CLICKS).read("event_id")["event_id"].to_pylist()
     assert sorted(events) == ["a", "b", "c"]
-    assert not behind(catalog, CLICKS)
+    assert progress(catalog, CLICKS).waiting is None
 
 
 def test_the_lines_of_a_list_count_until_the_next_one(catalog: Catalog) -> None:
@@ -245,14 +258,14 @@ def test_the_lines_of_a_list_count_until_the_next_one(catalog: Catalog) -> None:
 def test_a_load_without_a_usable_row_is_taken_in_too(catalog: Catalog) -> None:
     lists = CONTRACTS["price_lists"]
     line = {"_file": "a.csv", "_uploaded_at": NOON, "_etag": "1", "_line": 2, "_rejected": "?"}
-    assert not behind(catalog, lists)
+    assert progress(catalog, lists).waiting is None
     load(catalog, lists, [line])
     not_a_click = dict.fromkeys(("event_id", "happened_at")) | {"_rejected": "?"}
     load(catalog, CLICKS, [click("a", 0) | not_a_click])
 
     for contract in (lists, CLICKS):
         assert build_history(catalog, contract, Clock()) == Built(contract.table)
-        assert not behind(catalog, contract)
+        assert progress(catalog, contract).waiting is None
 
 
 def test_a_simulated_shop_has_its_own_time(catalog: Catalog) -> None:

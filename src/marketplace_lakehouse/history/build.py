@@ -45,6 +45,15 @@ ROWS_AT_ONCE = 1_000_000
 
 
 @dataclass(frozen=True)
+class Progress:
+    """How much of what was loaded is in the history, by the real times of the loads."""
+
+    built_to: datetime | None
+    # The first load that is not in it yet.
+    waiting: datetime | None
+
+
+@dataclass(frozen=True)
 class Built:
     table: str
     # Versions, events or lines that are new in the history, and those that have ended.
@@ -76,12 +85,18 @@ def build_history(
     return Built(contract.table, added, ended)
 
 
-def behind(
+def progress(
     catalog: Catalog, contract: TableContract, *, bronze: str = BRONZE, history: str = HISTORY
-) -> bool:
-    """Whether something has been loaded that is not in the history yet."""
+) -> Progress:
     noted = _noted(open_history(catalog, contract, history), _BUILT_TO)
-    return any(part.stamps_after(noted) for part in bronze_tables(catalog, contract, bronze))
+    waiting = [
+        stamp
+        for part in bronze_tables(catalog, contract, bronze)
+        for stamp in part.stamps_after(noted)
+    ]
+    return Progress(
+        None if noted is None else moment(noted), moment(min(waiting)) if waiting else None
+    )
 
 
 def _steps(

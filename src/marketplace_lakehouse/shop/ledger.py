@@ -29,7 +29,8 @@ class Rate:
 class Earnings:
     # What was ordered on the day, without the orders cancelled since.
     turnover_kept: Decimal
-    # The marketplace's share of that, at the rates of the day.
+    # The marketplace's share of that, at the rates of the day. It is charged for each item, in
+    # whole kopecks.
     commission: Decimal
 
 
@@ -45,9 +46,9 @@ def earnings(orders: Orders, items: Items, rates: list[Rate], moment: int) -> di
         of_the_day = placed_on == day
         shares = _shares(rates, date.fromordinal(day))
         # Kopecks times hundredths of a percent are ten thousandths of a kopeck.
-        exact = int((amount * shares[category])[of_the_day].sum())
+        commission = (amount[of_the_day] * shares[category[of_the_day]] + 5_000) // 10_000
         numbers[date.fromordinal(day)] = Earnings(
-            hryvnias(int(amount[of_the_day].sum())), hryvnias((exact + 5_000) // 10_000)
+            hryvnias(int(amount[of_the_day].sum())), hryvnias(int(commission.sum()))
         )
     return numbers
 
