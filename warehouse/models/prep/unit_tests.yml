@@ -26,15 +26,15 @@ unit_tests:
           - {placed_at: 2026-09-24 21:00:00 UTC}
     expect:
       rows:
-        - {day: 2026-09-12, category_id: 1, percent: 10, known_from: 2026-09-01 00:00:00 UTC, known_to: 2026-09-23 00:00:00 UTC}
-        - {day: 2026-09-12, category_id: 1, percent: 8, known_from: 2026-09-23 00:00:00 UTC, known_to: 9999-01-01 00:00:00 UTC}
-        - {day: 2026-09-25, category_id: 1, percent: 10, known_from: 2026-09-01 00:00:00 UTC, known_to: 2026-09-20 00:00:00 UTC}
-        - {day: 2026-09-25, category_id: 1, percent: 12, known_from: 2026-09-20 00:00:00 UTC, known_to: 2026-09-23 00:00:00 UTC}
-        - {day: 2026-09-25, category_id: 1, percent: 12, known_from: 2026-09-23 00:00:00 UTC, known_to: 9999-01-01 00:00:00 UTC}
-        - {day: 2026-09-12, category_id: 2, percent: 5, known_from: 2026-09-01 00:00:00 UTC, known_to: 9999-01-01 00:00:00 UTC}
-        - {day: 2026-09-25, category_id: 2, percent: 5, known_from: 2026-09-01 00:00:00 UTC, known_to: 2026-09-20 00:00:00 UTC}
-        - {day: 2026-09-25, category_id: 2, percent: 7, known_from: 2026-09-20 00:00:00 UTC, known_to: 2026-09-22 00:00:00 UTC}
-        - {day: 2026-09-25, category_id: 2, percent: 5, known_from: 2026-09-22 00:00:00 UTC, known_to: 9999-01-01 00:00:00 UTC}
+        - {day: 2026-09-12, category_id: 1, commission_percent: 10, known_from: 2026-09-01 00:00:00 UTC, known_to: 2026-09-23 00:00:00 UTC}
+        - {day: 2026-09-12, category_id: 1, commission_percent: 8, known_from: 2026-09-23 00:00:00 UTC, known_to: 9999-01-01 00:00:00 UTC}
+        - {day: 2026-09-25, category_id: 1, commission_percent: 10, known_from: 2026-09-01 00:00:00 UTC, known_to: 2026-09-20 00:00:00 UTC}
+        - {day: 2026-09-25, category_id: 1, commission_percent: 12, known_from: 2026-09-20 00:00:00 UTC, known_to: 2026-09-23 00:00:00 UTC}
+        - {day: 2026-09-25, category_id: 1, commission_percent: 12, known_from: 2026-09-23 00:00:00 UTC, known_to: 9999-01-01 00:00:00 UTC}
+        - {day: 2026-09-12, category_id: 2, commission_percent: 5, known_from: 2026-09-01 00:00:00 UTC, known_to: 9999-01-01 00:00:00 UTC}
+        - {day: 2026-09-25, category_id: 2, commission_percent: 5, known_from: 2026-09-01 00:00:00 UTC, known_to: 2026-09-20 00:00:00 UTC}
+        - {day: 2026-09-25, category_id: 2, commission_percent: 7, known_from: 2026-09-20 00:00:00 UTC, known_to: 2026-09-22 00:00:00 UTC}
+        - {day: 2026-09-25, category_id: 2, commission_percent: 5, known_from: 2026-09-22 00:00:00 UTC, known_to: 9999-01-01 00:00:00 UTC}
 
   - name: commission_is_charged_in_whole_kopecks_until_an_order_is_cancelled
     description: 6.5 % of 0.23 is 0.01495, and of 0.70 it is 0.0455. The second order was cancelled.
@@ -54,8 +54,8 @@ unit_tests:
           - {id: 1, category_id: 3, _known_from: 2026-09-01 00:00:00 UTC}
       - input: ref('commission_rates_by_day')
         rows:
-          - {day: 2026-09-25, category_id: 3, percent: 6.5, known_from: 2026-09-01 00:00:00 UTC, known_to: 9999-01-01 00:00:00 UTC}
-          - {day: 2026-09-25, category_id: 4, percent: 15, known_from: 2026-09-01 00:00:00 UTC, known_to: 9999-01-01 00:00:00 UTC}
+          - {day: 2026-09-25, category_id: 3, commission_percent: 6.5, known_from: 2026-09-01 00:00:00 UTC, known_to: 9999-01-01 00:00:00 UTC}
+          - {day: 2026-09-25, category_id: 4, commission_percent: 15, known_from: 2026-09-01 00:00:00 UTC, known_to: 9999-01-01 00:00:00 UTC}
     expect:
       rows:
         - {item_id: 1, turnover: 0.23, turnover_kept: 0.23, commission: 0.01, known_from: 2026-09-25 21:00:00 UTC, known_to: 9999-01-01 00:00:00 UTC}

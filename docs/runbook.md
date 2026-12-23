@@ -317,6 +317,41 @@ is.
 Start capture again. If the lake can do without it for longer, drop the slot
 (`SELECT pg_drop_replication_slot('shop_lake')`) and run `uv run mlh recapture` when it is needed.
 
+## `cannot take on the role ...`
+
+With `--aws` the platform works with a role of its own, and AWS has refused it. `make aws-check`
+says who is signed in:
+
+- Nobody, or the keys have expired after twelve hours: `aws login`.
+- `...:root`: root may not take on a role. Sign in as a user, see
+  [docs/aws.md](aws.md#before-the-first-time).
+- Somebody of another account than the one in `.env.aws`: `aws sts get-caller-identity` shows the
+  account's number.
+
+## `Redshift does not answer at ...`
+
+It lets in one address, the one this machine had at `make aws-up`. After a change of the line, or
+with a VPN on or off, `make aws-up` again lets in the new one, and changes nothing else.
+
+If the address is the same, look for the workgroup in the console: Redshift, Serverless dashboard.
+When a limit is reached, it says so there.
+
+## Redshift has reached its limit
+
+It answers nobody until the next day (8 RPU-hours) or the next month (20), not even when it is
+asked what has taken so much. The console shows that, under Redshift, Serverless dashboard. The
+demo needs about one RPU-hour.
+
+If it was real work, raise the limit in `infrastructure/variables.tf` and run `make aws-up`. An
+RPU-hour is $0.374. After that `uv run mlh --aws status` says what the last seven days have cost.
+
+## `Still on the account: ...` after `make aws-down`
+
+Something was not deleted, and it may cost money. Run `make aws-down` again. If Terraform says
+that there is nothing to delete, it has lost its list, `infrastructure/terraform.tfstate`. Then
+delete the things by their names in the console, the workgroup and its namespace first, and the
+network last. `uv run python scripts/aws_account.py left` looks again.
+
 ## Starting from nothing
 
 `uv run mlh reset --yes` empties the shop, its topics, the sellers' files and the lake.

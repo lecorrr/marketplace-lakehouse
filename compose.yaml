@@ -17,7 +17,7 @@ x-service: &service
 x-airflow: &airflow
   <<: *service
   profiles: [airflow]
-  image: marketplace-lakehouse/airflow:0.5.1
+  image: marketplace-lakehouse/airflow:0.6.0
   # It is built here, by airflow-setup. Whatever has this name in a registry is not ours.
   pull_policy: never
   env_file: .env

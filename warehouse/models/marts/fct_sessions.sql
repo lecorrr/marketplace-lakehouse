@@ -5,9 +5,9 @@
     materialized='incremental',
     incremental_strategy='delete+insert',
     unique_key='day',
-    on_schema_change='fail',
-    properties={'partitioning': "ARRAY['day']"} if target.type == 'trino' else none
+    on_schema_change='fail'
 ) }}
+{% if target.type == 'trino' %}{{ config(properties={'partitioning': "ARRAY['day']"}) }}{% endif %}
 {% set since = last_known() %}
 
 with news as (
@@ -35,7 +35,7 @@ in_order as (
 numbered as (
     select
         *,
-        sum(case when happened_at - previous_at <= interval '30' minute then 0 else 1 end)
+        sum(case when {{ within_minutes('previous_at', 'happened_at', 30) }} then 0 else 1 end)
             over (
                 partition by day, visitor_id order by happened_at, event_id
                 rows between unbounded preceding and current row
@@ -48,9 +48,9 @@ select
     max(device) as device,
     min(happened_at) as began_at, max(happened_at) as ended_at,
     count(*) as events,
-    sum(case when type = 'search' then 1 else 0 end) as searches,
-    sum(case when type = 'view_product' then 1 else 0 end) as product_views,
-    sum(case when type = 'add_to_cart' then 1 else 0 end) as added_to_cart,
+    sum(case when "type" = 'search' then 1 else 0 end) as searches,
+    sum(case when "type" = 'view_product' then 1 else 0 end) as product_views,
+    sum(case when "type" = 'add_to_cart' then 1 else 0 end) as added_to_cart,
     max(order_id) as order_id,
     -- Since when all of it is known.
     max(_known_from) as known_at

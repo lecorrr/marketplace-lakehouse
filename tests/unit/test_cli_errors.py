@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from pathlib import Path
 
 import psycopg
 import pytest
@@ -15,12 +16,12 @@ from marketplace_lakehouse.errors import LakeError
 SERVICES = "\n`docker compose ps` says what is running"
 
 
-def failing(monkeypatch: pytest.MonkeyPatch, error: Exception) -> int:
+def failing(monkeypatch: pytest.MonkeyPatch, error: Exception, *options: str) -> int:
     def fail(_: argparse.Namespace) -> bool:
         raise error
 
     monkeypatch.setitem(cli.COMMANDS, "status", cli.Command(fail, ""))
-    return cli.main(["status"])
+    return cli.main([*options, "status"])
 
 
 @pytest.mark.parametrize(
@@ -58,6 +59,29 @@ def test_a_failure_is_explained(
     assert failing(monkeypatch, error) == 1
 
     assert capsys.readouterr().err == f"mlh: {text}\n"
+
+
+def test_on_aws_there_is_other_help(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert failing(monkeypatch, OSError("When reading: ACCESS_DENIED"), "--aws") == 1
+
+    assert capsys.readouterr().err == (
+        "mlh: the lake on AWS: When reading: ACCESS_DENIED\n"
+        "`make aws-check` says who is signed in and what is there\n"
+    )
+
+
+def test_a_lake_on_aws_that_nobody_has_made(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    assert cli.main(["--aws", "status"]) == 1
+
+    said = capsys.readouterr().err
+    assert said.startswith("mlh: MLH_AWS_REGION: Field required; MLH_AWS_BUCKET: Field required")
+    assert said.endswith(". `make aws-up` makes a lake on AWS and writes .env.aws\n")
 
 
 def test_a_mistake_in_the_program_is_not(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -30,9 +30,9 @@ in_history as (
     union all
     select 'prices_listed', sum(price) from {{ source('history', 'price_lists') }} where _known_to is null
     union all
-    select 'searches', count(*) from {{ source('history', 'clicks') }} where type = 'search'
+    select 'searches', count(*) from {{ source('history', 'clicks') }} where "type" = 'search'
     union all
-    select 'purchases', count(*) from {{ source('history', 'clicks') }} where type = 'purchase'
+    select 'purchases', count(*) from {{ source('history', 'clicks') }} where "type" = 'purchase'
 )
 
 select by_steps.number, by_steps.amount, in_history.amount as in_history

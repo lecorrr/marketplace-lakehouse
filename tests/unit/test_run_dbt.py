@@ -8,20 +8,16 @@ from pathlib import Path
 
 import pytest
 
-from marketplace_lakehouse.config import Settings
 from marketplace_lakehouse.dbt import forget_runs, run_dbt
 from marketplace_lakehouse.errors import ConfigError
+
+VARIABLES = {"MLH_DBT_TARGET": "trino", "MLH_WAREHOUSE": "lake", "MLH_TRINO_HOST": "somewhere"}
 
 
 @pytest.fixture
 def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr("marketplace_lakehouse.dbt._PROJECT", tmp_path)
     return tmp_path
-
-
-@pytest.fixture
-def settings() -> Settings:
-    return Settings.model_construct(trino_host="trino", trino_port=1234, warehouse="lake")
 
 
 def install(project: Path, script: str) -> None:
@@ -31,32 +27,27 @@ def install(project: Path, script: str) -> None:
     dbt.chmod(0o700)
 
 
-def test_dbt_that_is_not_installed(project: Path, settings: Settings) -> None:
+def test_dbt_that_is_not_installed(project: Path) -> None:
     with pytest.raises(ConfigError, match="dbt is not installed: `make install` does it"):
-        run_dbt(settings, ["build"])
+        run_dbt(VARIABLES, ["build"])
 
 
-def test_it_is_told_where_everything_is(
-    project: Path, settings: Settings, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    told = (
-        *("MLH_TRINO_HOST", "MLH_TRINO_PORT", "MLH_WAREHOUSE", "DBT_TARGET_PATH"),
-        *("DBT_USE_COLORS", "HOME"),
-    )
+def test_it_is_told_where_everything_is(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    told = (*VARIABLES, "DBT_TARGET_PATH", "DBT_USE_COLORS", "HOME")
     monkeypatch.setenv("HOME", "/home/somebody")
     install(project, "\n".join(['echo "$PWD $*" > told', *(f'echo "${n}" >> told' for n in told)]))
 
-    assert run_dbt(settings, ["build", "--select", "a b"], quiet=True).well
+    assert run_dbt(VARIABLES, ["build", "--select", "a b"], quiet=True).well
 
-    target = f"{project}/target/lake"
+    target = f"{project}/target/trino/lake"
     assert (project / "told").read_text().splitlines() == [
         f"{project} --quiet build --select a b",
-        *("trino", "1234", "lake", target, "False", "/home/somebody"),
+        *("trino", "lake", "somewhere", target, "False", "/home/somebody"),
     ]
 
 
 def test_results_are_counted_and_complaints_passed_on(
-    project: Path, settings: Settings, capsys: pytest.CaptureFixture[str]
+    project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     results = [
         {"unique_id": "model.marketplace.a", "status": "success"},
@@ -71,15 +62,15 @@ def test_results_are_counted_and_complaints_passed_on(
         f"[ $1 = fail ] || cp results.json {results_to}\n[ $1 = build ]",
     )
 
-    done = run_dbt(settings, ["build"])
+    done = run_dbt(VARIABLES, ["build"])
     assert (done.well, capsys.readouterr().err) == (True, "")
     assert done.results == Counter({("model", "success"): 2, ("test", "fail"): 1})
 
-    assert not run_dbt(settings, ["test"]).well
+    assert not run_dbt(VARIABLES, ["test"]).well
     assert capsys.readouterr().err == "test\n"
 
     # Without the results of the run before.
-    assert run_dbt(settings, ["fail"]).results == Counter()
-    forget_runs(settings)
-    assert [*(project / "target").iterdir()] == []
-    forget_runs(settings)
+    assert run_dbt(VARIABLES, ["fail"]).results == Counter()
+    forget_runs(VARIABLES)
+    assert [*(project / "target" / "trino").iterdir()] == []
+    forget_runs(VARIABLES)

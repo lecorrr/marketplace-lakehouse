@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.6.0 (2026-12-23)
+
+The lake on AWS: S3, Glue and Amazon Redshift, made and deleted by a command.
+
+- `make aws-up` makes a bucket, two databases in Glue, two roles and Redshift Serverless with
+  Terraform, `make aws-down` deletes them and looks whether anything is left, and `make aws-check`
+  says whether an account is ready. Redshift lets in one address, and stops at 8 RPU-hours a day
+  ($2.99) and 20 a month. [docs/aws.md](docs/aws.md) has the steps and the prices.
+- `mlh --aws` before a command means the lake over there: `load`, `build`, `dbt`, `check`,
+  `numbers`, `demo` and the others work as they do here. `status` and the demo say what Redshift
+  has charged.
+- The platform works with a role that may touch the lake and nothing else.
+- A commit to Glue is sent once. PyIceberg alone would delete a table's files if the answer to a
+  commit got lost on the way.
+- The dbt models give the same rows on both engines, whether Redshift shows the lake's times with
+  a zone or without. `commission_rates_by_day` calls its rate `commission_percent`, because
+  `percent` is a reserved word there.
+- All of this has met only imitations of AWS so far.
+
+A shop opened by 0.5.0 or 0.5.1 can stay open. `make install` installs what is new for AWS.
+
 ## 0.5.1 (2026-12-23)
 
 Only the checks have changed, and nothing in the platform.

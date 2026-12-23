@@ -38,11 +38,14 @@ from marketplace_lakehouse.history.build import (
 )
 from marketplace_lakehouse.history.moments import shop_at
 from marketplace_lakehouse.history.tables import HISTORY, versions_of
+from marketplace_lakehouse.lake.aws import LakeOnAws
 from marketplace_lakehouse.lake.bronze import BRONZE, bronze_tables, set_aside, unfinished
+from marketplace_lakehouse.lake.here import LakeHere
+from marketplace_lakehouse.lake.place import Engine, Lake
+from marketplace_lakehouse.lake.redshift import Charged, Redshift
 from marketplace_lakehouse.lake.tables import LakeTable
 from marketplace_lakehouse.lake.trino import Trino
 from marketplace_lakehouse.lake.upkeep import Tidied, tidy
-from marketplace_lakehouse.lake.warehouse import connect, drop_tables, prepare_warehouse
 from marketplace_lakehouse.loads.batch import load_tables
 from marketplace_lakehouse.loads.changes import load_changes
 from marketplace_lakehouse.loads.events import load_events
@@ -83,29 +86,32 @@ class Lab:
         self.simulation = Simulation(settings, with_outside=with_outside)
         self.capture = ChangeCapture(settings)
         self.shop = ShopReader(settings)
+        self.lake: Lake = (
+            LakeHere(settings)
+            if settings.aws is None
+            else LakeOnAws(settings.aws, loaded=BRONZE, history=HISTORY)
+        )
 
     @cached_property
     def catalog(self) -> Catalog:
-        return connect(self.settings)
+        return self.lake.catalog
 
     @cached_property
-    def trino(self) -> Trino:
-        """With this lab's catalog, which it does not have if its container is a new one."""
-        trino = Trino(self.settings)
-        trino.create_catalog()
-        return trino
+    def engine(self) -> Engine:
+        engine = self.lake.engine
+        engine.prepare()
+        return engine
 
     @cached_property
     def inbox(self) -> Inbox:
         return Inbox(self.settings)
 
     def prepare(self) -> None:
-        """Databases, roles, the clicks' topic, buckets and warehouse. Safe to repeat."""
+        """Databases, roles, the clicks' topic, the inbox and the lake. Safe to repeat."""
         prepare_shop(self.settings, self.contracts_of("shop"))
         create_clicks_topic(self.settings)
         self.inbox.create()
-        prepare_warehouse(self.settings)
-        self.trino.create_catalog()
+        self.lake.prepare()
 
     def remove(self) -> None:
         """Deletes this lab's shop, topics, files and tables."""
@@ -113,13 +119,17 @@ class Lab:
         drop_shop(self.settings)
         delete_topics(self.settings)
         self.inbox.empty()
-        drop_tables(self.catalog)
-        self.trino.drop_catalog()
-        forget_runs(self.settings)
+        forget_runs(self.lake.engine.for_dbt())
+        self.lake.empty()
 
     def start_over(self) -> None:
+        """With a lake on AWS the one here is emptied too: it was filled from the same shop."""
         self.inbox.create()
-        prepare_warehouse(self.settings)
+        self.lake.prepare()
+        if self.settings.aws is not None:
+            here = LakeHere(self.settings)
+            here.prepare()
+            here.empty()
         self.remove()
         self.prepare()
 
@@ -238,8 +248,7 @@ class Lab:
         """Makes the warehouse's tables from the history, or whatever else dbt is asked for."""
         if {"build", "run"} & {*arguments}:
             self._refuse_gaps()
-        self.trino.create_catalog()
-        return run_dbt(self.settings, arguments, quiet=quiet)
+        return run_dbt(self.engine.for_dbt(), arguments, quiet=quiet)
 
     def _refuse_gaps(self) -> None:
         """The warehouse writes down once what was known at a moment. A load that is taken in only
@@ -259,7 +268,16 @@ class Lab:
 
     def upkeep(self, *, keep: timedelta) -> Iterator[Tidied | Failed]:
         """Merges the small files of every table and forgets snapshots older than `keep`."""
-        trino = self.trino
+        trino = self.lake.engine
+        if not isinstance(trino, Trino):
+            raise LakeError(
+                "Trino looks after the files, and Redshift cannot. A lake that stays on AWS would "
+                "leave it to the optimizers that Glue has for a table"
+            )
+        trino.prepare()
+        return self._tidy(trino, keep)
+
+    def _tidy(self, trino: Trino, keep: timedelta) -> Iterator[Tidied | Failed]:
         for namespace, table in sorted(
             name
             for space in self.catalog.list_namespaces()
@@ -277,10 +295,15 @@ class Lab:
 
     def numbers(self, day: date) -> dict[datetime, dict[str, object]]:
         """The numbers of a day by the moments they were known at: every morning since, and now."""
-        return numbers_of(self.trino, day)
+        return numbers_of(self.engine, day)
 
     def statements(self, seller: int) -> list[dict[str, Any]]:
-        return statements_of(self.trino, seller)
+        return statements_of(self.engine, seller)
+
+    def charged(self) -> Charged | None:
+        """What the engine has cost lately. The one on this machine costs nothing."""
+        engine = self.engine
+        return engine.charged() if isinstance(engine, Redshift) else None
 
     def shop_at(self, moment: datetime, known_at: datetime | None) -> dict[str, object]:
         return shop_at(self.catalog, self.contracts, moment, known_at)
@@ -319,19 +342,19 @@ class Lab:
         for contract in self.contracts.values():
             if contract.fresh_within_hours is not None:
                 yield freshness(self.catalog, contract, now)
-        last = [day["known_at"] for day in last_days(self.trino, 1).values()]
+        last = [day["known_at"] for day in last_days(self.engine, 1).values()]
         yield Freshness("daily_numbers", max(last, default=None), now, NUMBERS_ALLOWED)
 
     def volumes(self) -> list[Volume]:
         """Of the last day that is over."""
-        return compare_with_usual(last_days(self.trino, DAYS_BEFORE + 1))
+        return compare_with_usual(last_days(self.engine, DAYS_BEFORE + 1))
 
     def compare_with_truth(self) -> list[TruthCheck]:
         """On every morning on which every source was loaded."""
         loaded = self._moments_loaded()
         known = self.simulation.what_was_known()
         happened = {morning: numbers for morning, numbers in known.items() if morning in loaded}
-        counted = numbers_as_known(self.trino)
+        counted = numbers_as_known(self.engine)
         if happened and max(happened) not in counted:
             raise LakeError(
                 "the warehouse is behind the lake: `mlh dbt build` brings it up to date"

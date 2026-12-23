@@ -1,0 +1,17 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ReadFiles",
+      "Effect": "Allow",
+      "Action": ["s3:Get*", "s3:List*"],
+      "Resource": ["${bucket}", "${bucket}/history/*"]
+    },
+    {
+      "Sid": "ReadTables",
+      "Effect": "Allow",
+      "Action": ["glue:Get*", "glue:BatchGet*"],
+      "Resource": ["${glue}:catalog", "${glue}:database/history", "${glue}:table/history/*"]
+    }
+  ]
+}

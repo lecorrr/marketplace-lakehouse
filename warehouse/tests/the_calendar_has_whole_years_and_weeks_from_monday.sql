@@ -10,4 +10,4 @@ where days <> {{ dbt.datediff('first_day', 'last_day', 'day') }} + 1
 union all
 select 'the week does not begin on Monday', day
 from {{ ref('dim_dates') }}
-where (weekday = 1) <> (day = week_begins_on)
+where (weekday = 1 and day <> week_begins_on) or (weekday <> 1 and day = week_begins_on)

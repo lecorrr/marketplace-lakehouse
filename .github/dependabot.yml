@@ -30,6 +30,12 @@ updates:
     groups:
       airflow:
         patterns: ["*"]
+  - package-ecosystem: terraform
+    directory: /infrastructure
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
   - package-ecosystem: github-actions
     directory: /
     schedule:

@@ -2,10 +2,15 @@
 -- holds from its first day until a later one. It is entered days before it begins or after, and it
 -- can be corrected or taken back. So of the rates that were known at some moment, the one that had
 -- begun last is right, and that is looked at again for every moment at which any of them changed.
-{{ config(materialized='view') }}
+{{ config(materialized='view', bind=binds_views_of_the_lake()) }}
 
-with rates as (
+with known as (
     {{ known('commission_rates') }}
+),
+
+rates as (
+    -- `percent` is a word of Redshift's own.
+    select category_id, "percent" as commission_percent, valid_from, known_from, known_to from known
 ),
 
 days as (
@@ -13,7 +18,9 @@ days as (
 ),
 
 begun as (
-    select days.day, rates.category_id, rates.percent, rates.valid_from, rates.known_from, rates.known_to
+    select
+        days.day, rates.category_id, rates.commission_percent, rates.valid_from,
+        rates.known_from, rates.known_to
     from days
     inner join rates on rates.valid_from <= days.day
 ),
@@ -33,7 +40,7 @@ spans as (
 
 in_force as (
     select
-        spans.day, spans.category_id, begun.percent, spans.known_from, spans.known_to,
+        spans.day, spans.category_id, begun.commission_percent, spans.known_from, spans.known_to,
         row_number() over (
             partition by spans.day, spans.category_id, spans.known_from order by begun.valid_from desc
         ) as place
@@ -43,6 +50,6 @@ in_force as (
         and begun.known_from <= spans.known_from and begun.known_to > spans.known_from
 )
 
-select day, category_id, percent, known_from, known_to
+select day, category_id, commission_percent, known_from, known_to
 from in_force
 where place = 1

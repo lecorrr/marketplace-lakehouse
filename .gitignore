@@ -13,8 +13,11 @@ dist/
 build/
 *.egg-info/
 .env
+.env.aws
 out/
 *.zip
+infrastructure/.terraform/
+infrastructure/*.tfstate*
 warehouse/target/
 warehouse/logs/
 warehouse/dbt_packages/

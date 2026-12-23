@@ -33,7 +33,7 @@ rated as (
     select
         sold.item_id, sold.order_id, sold.offer_id, sold.product_id, sold.seller_id,
         sold.customer_id, sold.category_id, sold.placed_at, sold.day, sold.quantity,
-        sold.unit_price, sold.turnover, sold.cancelled_at, rates.percent as commission_percent,
+        sold.unit_price, sold.turnover, sold.cancelled_at, rates.commission_percent,
         greatest(sold.known_from, rates.known_from) as known_from,
         least(sold.known_to, rates.known_to) as known_to
     from sold

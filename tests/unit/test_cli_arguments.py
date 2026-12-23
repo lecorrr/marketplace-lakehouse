@@ -19,6 +19,7 @@ from marketplace_lakehouse.cli import main
         (["build", "--anew", "offer"], "invalid choice: 'offer'"),
         (["versions", "clicks", "1"], "invalid choice: 'clicks'"),
         (["reset"], "the following arguments are required: --yes"),
+        (["--aws", "compare"], "leave out --aws: `compare` is for the shop and the lake here"),
     ],
 )
 def test_a_wrong_argument_is_explained(

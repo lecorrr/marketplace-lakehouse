@@ -13,14 +13,16 @@ From what was loaded the lake makes a history that can answer for any moment: wh
 at five past two last Friday, or which commission a report said on Monday and which one is right.
 From the history dbt makes the warehouse: the numbers of every day, a star schema, and the ledger
 that the sellers are paid from. Airflow runs it all every night, and says so when a night fails.
+The lake can also be on AWS, in S3 and Glue with Amazon Redshift for the warehouse, and one
+command each makes that and deletes it again.
 
 The simulator knows what really happened on every day, so the lake is not checked against itself.
 Every row of the shop is compared with it, every click and every file is accounted for, and every
 day's orders, commission, visitors, deliveries and prices have to equal the truth, on each evening
 since.
 
-Five of the seven parts are complete, and most of a sixth. The [roadmap](#roadmap) has all of
-them.
+All seven parts are built. The one on AWS has met only imitations of AWS so far, as the
+[roadmap](#roadmap) says.
 
 ## What was the commission on 26 September?
 
@@ -194,6 +196,31 @@ check_freshness
 ...
 ```
 
+## On AWS
+
+```sh
+make aws-up               # Terraform makes a bucket, two databases in Glue, and Redshift Serverless
+uv run mlh --aws demo     # the same week, with the lake and the warehouse over there
+make aws-down             # deletes all of it, and looks whether anything is left
+```
+
+The loads, the history, the dbt models and the checks are the same, and so is what has to come
+out: every number that the simulator knows. What changes is where the files are, who keeps the
+catalog, and who runs the SQL.
+
+- **It costs cents, and it stops by itself.** Redshift Serverless in Stockholm is $1.50 for an
+  hour of computing and nothing while it waits. At 8 RPU-hours a day, which is $2.99, it answers
+  nobody until tomorrow.
+- **Nobody's own rights are used.** The platform takes on a role that may touch the lake and
+  nothing else, and Redshift another one that may only read the history. The tests hold the
+  platform to its role: they read the policy from the same file as Terraform.
+- **A lost answer costs nothing.** If the answer to a commit gets lost on the way, AWS's client
+  asks again, Glue refuses the second one, and PyIceberg then deletes the files of a commit that
+  [stands](docs/decisions/0019-a-commit-to-glue-is-sent-once.md). Here a commit is sent once, and
+  the next load asks the table how far it goes.
+
+[docs/aws.md](docs/aws.md) has the steps, the prices, and what has been tested without AWS.
+
 ## How it works
 
 ```mermaid
@@ -235,8 +262,9 @@ flowchart LR
 - **One definition of every number.** It is in the dbt models. The commands and the checks ask the
   warehouse and count nothing themselves.
 - **Two engines.** The models are written for Trino and for Amazon Redshift, and the few things
-  the two do not agree on are in macros. What Redshift would be told is also run by DuckDB in a
-  test, translated, and has to give the same rows as Trino. On Redshift itself it has not run yet.
+  the two do not agree on are in macros. A test lets dbt build the warehouse with both and
+  compares every row. Redshift has no edition for a desktop, so there dbt's own adapter for it
+  talks to a stand-in, which translates every statement for DuckDB.
 - **No late rows missed.** `updated_at` is when a transaction started, not when it was committed.
   An incremental load therefore reads only up to the start of the oldest transaction still open.
 - **Personal data stays out.** Names and phone numbers are not in the contracts, so the database
@@ -313,9 +341,11 @@ row, the clicks and the sellers' files included.
   row for row, as one that was made at once.
 - The DAGs have tests of their own in `make check`. They play whole nights with everything of
   Airflow's but the scheduler: a good one, a Sunday, one without a source, one without any.
-- `mlh dbt build` runs 37 tests on the data, each before anything else is made from it. Another 13
+- `mlh dbt build` runs 38 tests on the data, each before anything else is made from it. Another 13
   give the models a few rows written by hand: a rate announced and taken back, an offer that ends
   at midnight, the day in October that has 25 hours.
+- The lake on AWS is tested without an account: S3, Glue and the roles are imitated, and refuse
+  whatever the platform's role may not do. `make aws-test` checks the Terraform code.
 
 A second bookkeeper in plain Python goes through everything the simulator sends, row by row, and
 has to arrive at the same truth. Hypothesis sends the parsers whatever it can think of, and leads
@@ -338,15 +368,17 @@ starts Airflow on a shop that has just opened, and lets it do two nights and a r
 | Compaction, and old snapshots expired                                             | 0.5.0   |
 | 4. History: any number as of any moment, "as we knew it then" against "as it was" | 0.3.0   |
 | 5. Warehouse: dbt models on Trino                                                 | 0.4.0   |
-| The same models on Amazon Redshift                                                | planned |
+| The same models on Amazon Redshift                                                | 0.6.0*  |
 | 6. Operations: Airflow, backfills, freshness and completeness checks, alerts      | 0.5.0   |
-| 7. AWS with Terraform: S3, Glue and Redshift, created and destroyed by a command  | next    |
+| 7. AWS with Terraform: S3, Glue and Redshift, created and destroyed by a command  | 0.6.0*  |
+
+\* Built, and tested against imitations of AWS. The first run on AWS itself is still to come.
 
 ## Limits
 
 - The shop and its data are invented. Volumes, prices and habits are plausible, not measured.
 - It is a lab on one machine: one Kafka broker, one database, no replicas, no TLS between
-  services.
+  services. On AWS there is only the lake.
 - Airflow runs its tasks in the container of its scheduler. That is one machine again, and a task
   that needs more memory than it has would need another executor.
 - The states that sales have been in are made anew by every run of dbt, not added to. After five

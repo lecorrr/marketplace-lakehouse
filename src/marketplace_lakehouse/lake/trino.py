@@ -19,8 +19,9 @@ class Trino:
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
 
-    def create_catalog(self) -> None:
-        """Safe to repeat. Trino reads the keys from its own environment: a statement is logged."""
+    def prepare(self) -> None:
+        """Creates the catalog, which Trino does not have if its container is a new one. It reads
+        the keys from its own environment, because a statement is logged."""
         settings = self._settings
         properties = {
             "iceberg.catalog.type": "rest",
@@ -38,8 +39,8 @@ class Trino:
         listed = ", ".join(f"\"{name}\" = '{value}'" for name, value in properties.items())
         self._run(f"CREATE CATALOG IF NOT EXISTS {self._catalog} USING iceberg WITH ({listed})")
 
-    def drop_catalog(self) -> None:
-        """Only Trino forgets about it; the tables stay."""
+    def forget(self) -> None:
+        """The tables stay."""
         self._run(f"DROP CATALOG IF EXISTS {self._catalog}")
 
     @property
@@ -53,6 +54,15 @@ class Trino:
         catalog = self._settings.warehouse
         properties = {f"{catalog}.{name}": value for name, value in session.items()}
         return self._run(sql, parameters, catalog, properties)
+
+    def for_dbt(self) -> dict[str, str]:
+        settings = self._settings
+        return {
+            "MLH_DBT_TARGET": "trino",
+            "MLH_WAREHOUSE": settings.warehouse,
+            "MLH_TRINO_HOST": settings.trino_host,
+            "MLH_TRINO_PORT": str(settings.trino_port),
+        }
 
     def _run(
         self,

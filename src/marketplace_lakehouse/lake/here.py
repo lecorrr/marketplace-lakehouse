@@ -1,7 +1,9 @@
-"""Preparing the lake: the bucket, and a warehouse in the catalog that points at it."""
+"""The lake on this machine: SeaweedFS keeps the files, Lakekeeper is the catalog, and Trino runs
+SQL. All three are in compose.yaml."""
 
 from __future__ import annotations
 
+from functools import cached_property
 from typing import Any
 
 import httpx
@@ -13,6 +15,7 @@ from pyiceberg.typedef import EMPTY_DICT, Properties
 
 from marketplace_lakehouse.config import Settings
 from marketplace_lakehouse.errors import LakeError
+from marketplace_lakehouse.lake.trino import Trino
 
 _ENDPOINT = "s3.endpoint"
 
@@ -28,39 +31,50 @@ class LakeCatalog(RestCatalog):
         return super()._load_file_io(from_here, location)
 
 
-def connect(settings: Settings) -> Catalog:
-    return LakeCatalog(
-        "lake",
-        **{
-            "uri": f"{settings.catalog_url}/catalog",
-            "warehouse": settings.warehouse,
-            _ENDPOINT: settings.s3_endpoint,
-            "s3.access-key-id": settings.s3_access_key.get_secret_value(),
-            "s3.secret-access-key": settings.s3_secret_key.get_secret_value(),
-            "s3.region": settings.s3_region,
-        },
-    )
+class LakeHere:
+    def __init__(self, settings: Settings) -> None:
+        self._settings = settings
 
+    @cached_property
+    def catalog(self) -> Catalog:
+        settings = self._settings
+        return LakeCatalog(
+            "lake",
+            **{
+                "uri": f"{settings.catalog_url}/catalog",
+                "warehouse": settings.warehouse,
+                _ENDPOINT: settings.s3_endpoint,
+                "s3.access-key-id": settings.s3_access_key.get_secret_value(),
+                "s3.secret-access-key": settings.s3_secret_key.get_secret_value(),
+                "s3.region": settings.s3_region,
+            },
+        )
 
-def prepare_warehouse(settings: Settings) -> None:
-    """Safe to repeat."""
-    _create_bucket(settings)
-    with httpx.Client(base_url=f"{settings.catalog_url}/management/v1", timeout=30) as catalog:
-        if not _call(catalog, "GET", "/info")["bootstrapped"]:
-            _call(catalog, "POST", "/bootstrap", {"accept-terms-of-use": True})
-        known = _call(catalog, "GET", "/warehouse")["warehouses"]
-        if all(warehouse["name"] != settings.warehouse for warehouse in known):
-            _call(catalog, "POST", "/warehouse", _warehouse(settings))
+    @cached_property
+    def engine(self) -> Trino:
+        return Trino(self._settings)
 
+    def prepare(self) -> None:
+        """The bucket, a warehouse in the catalog that points at it, and Trino's catalog."""
+        settings = self._settings
+        _create_bucket(settings)
+        with httpx.Client(base_url=f"{settings.catalog_url}/management/v1", timeout=30) as catalog:
+            if not _call(catalog, "GET", "/info")["bootstrapped"]:
+                _call(catalog, "POST", "/bootstrap", {"accept-terms-of-use": True})
+            known = _call(catalog, "GET", "/warehouse")["warehouses"]
+            if all(warehouse["name"] != settings.warehouse for warehouse in known):
+                _call(catalog, "POST", "/warehouse", _warehouse(settings))
+        self.engine.prepare()
 
-def drop_tables(catalog: Catalog) -> None:
-    """Deletes every table in the warehouse and its files, and the views."""
-    for namespace in catalog.list_namespaces():
-        for view in catalog.list_views(namespace):
-            catalog.drop_view(view)
-        for table in catalog.list_tables(namespace):
-            catalog.purge_table(table)
-        catalog.drop_namespace(namespace)
+    def empty(self) -> None:
+        catalog = self.catalog
+        for namespace in catalog.list_namespaces():
+            for view in catalog.list_views(namespace):
+                catalog.drop_view(view)
+            for table in catalog.list_tables(namespace):
+                catalog.purge_table(table)
+            catalog.drop_namespace(namespace)
+        self.engine.forget()
 
 
 def _create_bucket(settings: Settings) -> None:

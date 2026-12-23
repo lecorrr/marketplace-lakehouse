@@ -13,14 +13,13 @@ marketplace:
       database: "{{ env_var('MLH_WAREHOUSE', 'marketplace') }}"
       schema: marts
       threads: 4
-    # There is no Redshift yet. Until then this is for writing down what it would be told, see
-    # docs/decisions/0014-dbt-on-trino-here-and-on-redshift-later.md.
+    # The one on AWS, for `mlh --aws dbt`. There is no default for where it is.
     redshift:
       type: redshift
       host: "{{ env_var('MLH_REDSHIFT_HOST', '') }}"
-      port: 5439
+      port: "{{ env_var('MLH_REDSHIFT_PORT', '5439') | int }}"
       user: "{{ env_var('MLH_REDSHIFT_USER', '') }}"
-      password: "{{ env_var('MLH_REDSHIFT_PASSWORD', '') }}"
+      password: "{{ env_var('DBT_ENV_SECRET_REDSHIFT_PASSWORD', '') }}"
       dbname: "{{ env_var('MLH_WAREHOUSE', 'marketplace') }}"
       schema: marts
       threads: 4

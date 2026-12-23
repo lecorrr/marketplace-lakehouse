@@ -11,11 +11,10 @@ import shutil
 import subprocess
 import sys
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from marketplace_lakehouse.config import Settings
 from marketplace_lakehouse.errors import ConfigError
 
 _PROJECT = Path(__file__).resolve().parents[2] / "warehouse"
@@ -28,12 +27,15 @@ class DbtRun:
     results: Counter[tuple[str, str]]
 
 
-def run_dbt(settings: Settings, arguments: Sequence[str], *, quiet: bool = False) -> DbtRun:
-    """dbt's own output goes to the terminal, or if `quiet` only what went wrong."""
+def run_dbt(
+    variables: Mapping[str, str], arguments: Sequence[str], *, quiet: bool = False
+) -> DbtRun:
+    """`variables` are those that warehouse/profiles.yml asks for. dbt's own output goes to the
+    terminal, or if `quiet` only what went wrong."""
     dbt = _PROJECT / ".venv" / "bin" / "dbt"
     if not dbt.exists():
         raise ConfigError("dbt is not installed: `make install` does it")
-    output = _output(settings)
+    output = _output(variables)
     results = output / "run_results.json"
     results.unlink(missing_ok=True)
     finished = subprocess.run(  # noqa: S603  # whoever can start this can start dbt too
@@ -41,16 +43,14 @@ def run_dbt(settings: Settings, arguments: Sequence[str], *, quiet: bool = False
         stderr=subprocess.PIPE,
         text=True,
         cwd=_PROJECT,
-        env=os.environ
-        | {
+        env={
+            **os.environ,
             "DBT_PROFILES_DIR": str(_PROJECT),
             "DBT_TARGET_PATH": str(output),
             "DBT_LOG_PATH": str(output),
             # In a file or in Airflow's log the codes for colours are only in the way.
             "DBT_USE_COLORS": str(sys.stdout.isatty()),
-            "MLH_TRINO_HOST": settings.trino_host,
-            "MLH_TRINO_PORT": str(settings.trino_port),
-            "MLH_WAREHOUSE": settings.warehouse,
+            **variables,
         },
         check=False,
     )
@@ -63,15 +63,15 @@ def run_dbt(settings: Settings, arguments: Sequence[str], *, quiet: bool = False
     return DbtRun(well, _results(results))
 
 
-def forget_runs(settings: Settings) -> None:
+def forget_runs(variables: Mapping[str, str]) -> None:
     """Deletes what dbt has written about its runs."""
-    shutil.rmtree(_output(settings), ignore_errors=True)
+    shutil.rmtree(_output(variables), ignore_errors=True)
 
 
-def _output(settings: Settings) -> Path:
+def _output(variables: Mapping[str, str]) -> Path:
     """Every warehouse has a folder of its own: dbt keeps there what it has understood of the
-    project, and that depends on the settings."""
-    return _PROJECT / "target" / settings.warehouse
+    project, and that depends on the variables."""
+    return _PROJECT / "target" / variables["MLH_DBT_TARGET"] / variables["MLH_WAREHOUSE"]
 
 
 def _results(file: Path) -> Counter[tuple[str, str]]:

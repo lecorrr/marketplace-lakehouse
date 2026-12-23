@@ -59,8 +59,17 @@
     {% if execute and query is not none %}
         {% set found = run_query(query).columns[0].values()[0] %}
         {% if found is not none %}
-            {{ return(utc(found.astimezone(modules.pytz.utc).strftime('%Y-%m-%d %H:%M:%S.%f'))) }}
+            {# Python takes a time without a zone for one of the machine it runs on. #}
+            {% if found.tzinfo is not none %}{% set found = found.astimezone(modules.pytz.utc) %}{% endif %}
+            {{ return(utc(found.strftime('%Y-%m-%d %H:%M:%S.%f'))) }}
         {% endif %}
     {% endif %}
     {{ return(utc('1970-01-01 00:00:00.000000')) }}
+{%- endmacro %}
+
+
+{# A view of the lake's tables is bound to them, as every view is, unless the engine is Redshift: it
+   allows a view of tables outside of it only `with no schema binding`. #}
+{% macro binds_views_of_the_lake() -%}
+    {{ return(target.type != 'redshift') }}
 {%- endmacro %}

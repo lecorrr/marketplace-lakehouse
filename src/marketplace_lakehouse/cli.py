@@ -30,14 +30,21 @@ _SEED = 7
 class Command:
     run: Callable[[argparse.Namespace], bool]
     help: str
+    # Some concern the shop and this machine, and a lake on AWS makes no difference to them.
+    on_aws: bool = True
 
 
 def main(arguments: Sequence[str] | None = None) -> int:
     """0 when all is well, 1 when a check found a difference or something failed."""
-    options = _parser().parse_args(arguments)
+    parser = _parser()
+    options = parser.parse_args(arguments)
+    if options.aws and not COMMANDS[options.command].on_aws:
+        parser.error(f"leave out --aws: `{options.command}` is for the shop and the lake here")
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
     # This one has set a level of its own, and tells of every attempt.
     logging.getLogger("trino").setLevel(logging.WARNING)
+    # And this one prints where in it a sign-in has failed, before it says so.
+    logging.getLogger("botocore.credentials").setLevel(logging.CRITICAL)
     try:
         well = COMMANDS[options.command].run(options)
         sys.stdout.flush()
@@ -47,12 +54,12 @@ def main(arguments: Sequence[str] | None = None) -> int:
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
         return 1
     except FAILURES as error:
-        print(f"mlh: {_explained(error)}", file=sys.stderr)
+        print(f"mlh: {_explained(error, options)}", file=sys.stderr)
         return 1
     return 0 if well else 1
 
 
-def _explained(error: Exception) -> str:
+def _explained(error: Exception, options: argparse.Namespace) -> str:
     text = str(error).strip()
     if isinstance(error, LakehouseError) or (isinstance(error, OSError) and error.filename):
         return text
@@ -60,12 +67,17 @@ def _explained(error: Exception) -> str:
     if isinstance(error, SHOP_FAILURES):
         hint = "\n`mlh prepare` creates what is missing" if "does not exist" in text else ""
         return f"the shop's database: {text}{hint}"
+    if options.aws:
+        return f"the lake on AWS: {text}\n`make aws-check` says who is signed in and what is there"
     return f"the lake: {text}\n`docker compose ps` says what is running"
 
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="mlh", description="A marketplace and its lakehouse")
     parser.add_argument("--version", action="version", version=f"mlh {__version__}")
+    parser.add_argument(
+        "--aws", action="store_true", help="with the lake that `make aws-up` has made on AWS"
+    )
     commands = parser.add_subparsers(dest="command", required=True)
     parsers = {
         name: commands.add_parser(name, help=command.help, description=command.help)
@@ -162,13 +174,13 @@ def _positive(text: str) -> int:
     return _whole(text, least=1)
 
 
-def _lab(_: argparse.Namespace) -> Lab:
-    return Lab(load_settings())
+def _lab(options: argparse.Namespace) -> Lab:
+    return Lab(load_settings(on_aws=options.aws))
 
 
 def _prepare(options: argparse.Namespace) -> bool:
     _lab(options).prepare()
-    print("The shop's database and the warehouse are ready.")
+    print("The shop's database and the lake are ready.")
     return True
 
 
@@ -192,7 +204,7 @@ def _advance(options: argparse.Namespace) -> bool:
 
 def _load(options: argparse.Namespace) -> bool:
     sources = [options.source] if options.source else SOURCES
-    return _each(_lab(options).load(sources, live=options.live), report.print_loaded)
+    return _each(_lab(options).load(sources, live=options.live), report.print_loaded, options)
 
 
 def _build(options: argparse.Namespace) -> bool:
@@ -200,19 +212,21 @@ def _build(options: argparse.Namespace) -> bool:
     if options.anew is not None:
         lab.forget_history(options.anew or lab.contracts)
     sources = [options.source] if options.source else SOURCES
-    return _each(lab.build(sources, live=options.live), report.print_built)
+    return _each(lab.build(sources, live=options.live), report.print_built, options)
 
 
 def _dbt(options: argparse.Namespace) -> bool:
     return _lab(options).run_dbt(*options.arguments).well
 
 
-def _each[T](results: Iterable[T | Failed], tell: Callable[[T], None]) -> bool:
+def _each[T](
+    results: Iterable[T | Failed], tell: Callable[[T], None], options: argparse.Namespace
+) -> bool:
     """Tells of each result as soon as it is there. False if any source has failed."""
     well = True
     for result in results:
         if isinstance(result, Failed):
-            print(f"mlh: {result.what}: {_explained(result.error)}", file=sys.stderr)
+            print(f"mlh: {result.what}: {_explained(result.error, options)}", file=sys.stderr)
             well = False
         else:
             tell(result)
@@ -292,9 +306,9 @@ _CHECKS: dict[str, Callable[[Lab], bool]] = {
 
 
 def _upkeep(options: argparse.Namespace) -> bool:
-    keep = timedelta(days=options.keep_days)
+    tidied = _lab(options).upkeep(keep=timedelta(days=options.keep_days))
     report.print_upkeep_title()
-    return _each(_lab(options).upkeep(keep=keep), report.print_tidied)
+    return _each(tidied, report.print_tidied, options)
 
 
 def _numbers(options: argparse.Namespace) -> bool:
@@ -360,11 +374,20 @@ def _status(options: argparse.Namespace) -> bool:
         column = POSITION[contract.load]
         report.print_contents(contract, table.contents(), column, table.position(column))
     report.print_behind(lab.behind())
+    _tell_what_it_costs(lab)
     return True
+
+
+def _tell_what_it_costs(lab: Lab) -> None:
+    charged = lab.charged()
+    if charged is not None:
+        report.print_charged(charged)
 
 
 def _demo(options: argparse.Namespace) -> bool:
     lab = _lab(options)
+    if options.aws:
+        print("The shop starts over, and with it the lake on AWS and the one here.")
     lab.start_over()
     lab.simulation.open(PROFILES[options.profile], options.seed, options.start)
     lab.start_capture()
@@ -372,11 +395,11 @@ def _demo(options: argparse.Namespace) -> bool:
         report.print_day(lab.simulation.advance().truth)
         started = time.monotonic()
         loads: list[Loaded] = []
-        if not _each(lab.load(), loads.append):
+        if not _each(lab.load(), loads.append, options):
             return False
         report.print_totals(loads, time.monotonic() - started)
         started = time.monotonic()
-        if not _each(lab.build(), lambda _: None):
+        if not _each(lab.build(), lambda _: None, options):
             return False
         print(f"{'':<12}history built in {time.monotonic() - started:.1f} s")
         # Once on the way, so that the last run has something to go on from.
@@ -391,6 +414,7 @@ def _demo(options: argparse.Namespace) -> bool:
     # Long enough ago that something about it has become known since.
     some_day = options.start + timedelta(days=options.days // 2)
     report.print_as_known(some_day, lab.numbers(some_day), only_changed=True)
+    _tell_what_it_costs(lab)
     return well
 
 
@@ -415,8 +439,8 @@ def _reset(options: argparse.Namespace) -> bool:
 
 COMMANDS = {
     "prepare": Command(_prepare, "Create the shop's database, the buckets and the warehouse"),
-    "open": Command(_open, "Fill the shop and start capturing its changes"),
-    "advance": Command(_advance, "Play the next days in the shop"),
+    "open": Command(_open, "Fill the shop and start capturing its changes", on_aws=False),
+    "advance": Command(_advance, "Play the next days in the shop", on_aws=False),
     "load": Command(_load, "Bring the lake up to date with its sources"),
     "build": Command(_build, "Bring the history up to date with what was loaded"),
     "dbt": Command(_dbt, "Run dbt with this project's settings, to bring the warehouse up to date"),
@@ -427,11 +451,15 @@ COMMANDS = {
     "at": Command(_at, "Show what there was in the shop at any moment"),
     "versions": Command(_versions, "Show every version of a row"),
     "rejected": Command(_rejected, "Show rows that do not fit their contract, newest first"),
-    "recapture": Command(_recapture, "Copy the captured tables again (see docs/runbook.md)"),
+    "recapture": Command(
+        _recapture, "Copy the captured tables again (see docs/runbook.md)", on_aws=False
+    ),
     "set-aside": Command(_set_aside, "Rename a table, so that the next load begins it again"),
     "status": Command(_status, "Show how far everything is"),
     "demo": Command(_demo, "Start over and play, load, build and check a week"),
-    "compare": Command(_compare, "Load the same offers in three ways and show what each misses"),
+    "compare": Command(
+        _compare, "Load the same offers in three ways and show what each misses", on_aws=False
+    ),
     "reset": Command(_reset, "Delete the shop, its topics, the files and the lake's tables"),
 }
 

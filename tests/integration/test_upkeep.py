@@ -12,6 +12,7 @@ from marketplace_lakehouse.history.build import NOTES
 from marketplace_lakehouse.lab import Failed, Lab
 from marketplace_lakehouse.lake.bronze import UNFINISHED, bronze_tables, open_bronze
 from marketplace_lakehouse.lake.tables import LakeTable
+from marketplace_lakehouse.lake.trino import Trino
 from marketplace_lakehouse.shop.profiles import PROFILES
 
 pytestmark = pytest.mark.integration
@@ -46,7 +47,7 @@ def everything(lab: Lab) -> dict[str, Rows]:
     found = {}
     for name in tables(lab):
         if name.startswith(("prep.", "marts.")):
-            rows = [tuple(row.values()) for row in lab.trino.query(f"SELECT * FROM {name}")]
+            rows = [tuple(row.values()) for row in lab.engine.query(f"SELECT * FROM {name}")]
         else:
             own = LakeTable.existing(lab.catalog, name).read()
             rows = [*zip(*(column.to_pylist() for column in own.columns), strict=True)]
@@ -118,14 +119,16 @@ def test_one_table_that_fails_does_not_keep_the_others_from_it(
     lab: Lab, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     play_a_day(lab)
-    query = lab.trino.query
+    trino = lab.engine
+    assert isinstance(trino, Trino)
+    query = trino.query
 
     def refused(sql: str, *arguments: object, **session: str) -> list[dict[str, object]]:
         if '"history"."orders"' in sql:
             raise OSError("somebody else is writing")
         return query(sql, *arguments, **session)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(lab.trino, "query", refused)
+    monkeypatch.setattr(trino, "query", refused)
 
     results = [*lab.upkeep(keep=timedelta(days=7))]
 

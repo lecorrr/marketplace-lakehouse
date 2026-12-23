@@ -13,6 +13,27 @@ from marketplace_lakehouse.errors import ConfigError
 Role = Literal["postgres", "shop_owner", "shop_app", "lake_reader", "lake_cdc", "carrier_api"]
 
 
+class AwsSettings(BaseSettings):
+    """Where the lake is on AWS. `make aws-up` writes the file with what Terraform has made. There
+    is no secret in it."""
+
+    model_config = SettingsConfigDict(
+        env_prefix="MLH_AWS_", env_file=".env.aws", extra="forbid", frozen=True
+    )
+
+    region: str
+    bucket: str
+    # The role that the platform takes on. It may touch the lake and nothing else.
+    role: str
+    redshift_host: str
+    redshift_port: int = 5439
+    redshift_database: str
+    # The secret in which Redshift keeps its administrator's password, and the role with which it
+    # reads the lake.
+    redshift_secret: str
+    redshift_role: str
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="MLH_", env_file=".env", extra="forbid", frozen=True
@@ -71,6 +92,10 @@ class Settings(BaseSettings):
     airflow_jwt_secret: SecretStr
     alert_url: SecretStr | None = None
 
+    # The lake is on AWS, and not in the store and the catalog above. The shop and the sources stay
+    # where they are.
+    aws: AwsSettings | None = None
+
     @property
     def clicks_topic(self) -> str:
         return f"{self.shop_database}.clicks"
@@ -102,13 +127,24 @@ class Settings(BaseSettings):
         }[role].get_secret_value()
 
 
-def load_settings() -> Settings:
+def load_settings(*, on_aws: bool = False) -> Settings:
     try:
-        return Settings()
+        aws = AwsSettings() if on_aws else None
     except ValidationError as error:
-        problems = "; ".join(
-            f"MLH_{'_'.join(str(part) for part in problem['loc']).upper().removeprefix('MLH_')}: "
-            f"{problem['msg']}"
-            for problem in error.errors(include_input=False)
-        )
-        raise ConfigError(f"{problems}. `make env` writes a complete .env") from error
+        raise ConfigError(
+            f"{_problems(error, 'MLH_AWS_')}. `make aws-up` makes a lake on AWS and writes .env.aws"
+        ) from error
+    try:
+        return Settings(aws=aws)
+    except ValidationError as error:
+        raise ConfigError(
+            f"{_problems(error, 'MLH_')}. `make env` writes a complete .env"
+        ) from error
+
+
+def _problems(error: ValidationError, prefix: str) -> str:
+    return "; ".join(
+        f"{prefix}{'_'.join(str(part) for part in problem['loc']).upper().removeprefix(prefix)}: "
+        f"{problem['msg']}"
+        for problem in error.errors(include_input=False)
+    )
