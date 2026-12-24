@@ -4,9 +4,27 @@ them. `here` has the one from compose.yaml and `aws` the one that Terraform make
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any, Protocol
 
 from pyiceberg.catalog import Catalog
+
+# The schemas that dbt makes, see warehouse/dbt_project.yml.
+MADE_BY_DBT = ("prep", "marts")
+
+
+@dataclass(frozen=True)
+class Cost:
+    """What an engine has cost in the last seven days. Free trials and credits come off the bill
+    only later."""
+
+    engine: str
+    # Such as "0.50 RPU-hours".
+    used: str
+    # None where nobody has written down the price.
+    usd: float | None = None
+    # Such as "$0.374 each".
+    price: str = ""
 
 
 class Engine(Protocol):
@@ -23,6 +41,9 @@ class Engine(Protocol):
 
     def for_dbt(self) -> Mapping[str, str]:
         """The variables that warehouse/profiles.yml asks for."""
+
+    def cost(self) -> Cost | None:
+        """None if it runs on this machine."""
 
 
 class Lake(Protocol):

@@ -31,12 +31,6 @@
         "${glue}:table/bronze/*",
         "${glue}:table/history/*"
       ]
-    },
-    {
-      "Sid": "SignInToRedshift",
-      "Effect": "Allow",
-      "Action": "secretsmanager:GetSecretValue",
-      "Resource": "${secret}"
     }
   ]
 }

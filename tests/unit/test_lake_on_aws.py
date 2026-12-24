@@ -12,10 +12,11 @@ import pytest
 from botocore.credentials import RefreshableCredentials
 from botocore.exceptions import ClientError
 from botocore.session import get_session
-from support.aws import BUCKET, Imitation, imitated_aws
+from support.aws import BUCKET, REGION, Imitation, imitated_aws
 
 from marketplace_lakehouse.errors import ConcurrentLoadError, LakeError
-from marketplace_lakehouse.lake.aws import GlueLake, session_with
+from marketplace_lakehouse.lake.aws import GlueLake
+from marketplace_lakehouse.lake.role import session_with
 from marketplace_lakehouse.lake.tables import LakeTable
 
 TIME = pa.timestamp("us", tz="UTC")
@@ -39,7 +40,7 @@ def aws() -> Iterator[Imitation]:
 
 @pytest.fixture
 def lake(aws: Imitation) -> Iterator[GlueLake]:
-    lake = GlueLake(session_with(aws.settings.role, aws.settings.region), aws.settings.bucket)
+    lake = GlueLake(session_with(aws.with_athena.role, REGION), BUCKET)
     yield lake
     lake.purge_tables(["bronze", "history"])
 
@@ -128,7 +129,7 @@ def test_a_table_is_deleted_with_its_files_and_no_others(lake: GlueLake, open_ta
 
 
 def test_the_databases_are_not_ours_to_make(aws: Imitation, lake: GlueLake) -> None:
-    glue = boto3.client("glue", region_name=aws.settings.region)
+    glue = boto3.client("glue", region_name=REGION)
     database = glue.get_database(Name="history")["Database"]
     glue.delete_database(Name="history")
 
@@ -140,7 +141,7 @@ def test_the_databases_are_not_ours_to_make(aws: Imitation, lake: GlueLake) -> N
 
 def test_the_role_may_touch_the_lake_and_nothing_else(aws: Imitation) -> None:
     """All the other tests here have shown that it may do what it has to."""
-    session = session_with(aws.settings.role, aws.settings.region)
+    session = session_with(aws.with_athena.role, REGION)
     store, glue = session.client("s3"), session.client("glue")
     secrets = session.client("secretsmanager")
     attempts: list[Callable[[], object]] = [
@@ -170,8 +171,8 @@ def test_a_table_is_opened_with_the_keys_of_the_moment(aws: Imitation, open_tabl
     session._credentials = RefreshableCredentials.create_from_metadata(  # type: ignore[attr-defined]
         new_keys(), refresh_using=new_keys, method="test"
     )
-    in_role = boto3.Session(botocore_session=session, region_name=aws.settings.region)
-    lake = GlueLake(in_role, aws.settings.bucket)
+    in_role = boto3.Session(botocore_session=session, region_name=REGION)
+    lake = GlueLake(in_role, BUCKET)
     open_table()
 
     first, second = (lake.load_table("bronze.offers").io.properties for _ in range(2))
@@ -185,9 +186,9 @@ def test_nobody_is_signed_in(aws: Imitation, monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.delenv("AWS_SECRET_ACCESS_KEY")
 
     with pytest.raises(LakeError, match="nobody is signed in to AWS: `aws login` does it"):
-        session_with(aws.settings.role, aws.settings.region)
+        session_with(aws.with_athena.role, REGION)
 
 
 def test_a_role_that_cannot_be_taken_on(aws: Imitation) -> None:
     with pytest.raises(LakeError, match=r"(?s)cannot take on the role x: .*`make aws-check`"):
-        session_with("x", aws.settings.region)
+        session_with("x", REGION)

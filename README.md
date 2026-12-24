@@ -13,8 +13,8 @@ From what was loaded the lake makes a history that can answer for any moment: wh
 at five past two last Friday, or which commission a report said on Monday and which one is right.
 From the history dbt makes the warehouse: the numbers of every day, a star schema, and the ledger
 that the sellers are paid from. Airflow runs it all every night, and says so when a night fails.
-The lake can also be on AWS, in S3 and Glue with Amazon Redshift for the warehouse, and one
-command each makes that and deletes it again.
+The lake can also be on AWS, in S3 and Glue with Amazon Athena or Amazon Redshift for the
+warehouse, and one command each makes that and deletes it again.
 
 The simulator knows what really happened on every day, so the lake is not checked against itself.
 Every row of the shop is compared with it, every click and every file is accounted for, and every
@@ -199,7 +199,7 @@ check_freshness
 ## On AWS
 
 ```sh
-make aws-up               # Terraform makes a bucket, two databases in Glue, and Redshift Serverless
+make aws-up               # Terraform makes a bucket, databases in Glue, and a workgroup in Athena
 uv run mlh --aws demo     # the same week, with the lake and the warehouse over there
 make aws-down             # deletes all of it, and looks whether anything is left
 ```
@@ -208,12 +208,15 @@ The loads, the history, the dbt models and the checks are the same, and so is wh
 out: every number that the simulator knows. What changes is where the files are, who keeps the
 catalog, and who runs the SQL.
 
-- **It costs cents, and it stops by itself.** Redshift Serverless in Stockholm is $1.50 for an
-  hour of computing and nothing while it waits. At 8 RPU-hours a day, which is $2.99, it answers
-  nobody until tomorrow.
+- **With Athena it costs 3 cents**, and works on an account with AWS's Free plan. Athena has no
+  server: it reads the lake's own Iceberg tables, and dbt's tables become Iceberg tables beside
+  them. A query is stopped when it has read a gigabyte.
+- **Or with Redshift.** `make aws-up ENGINE=redshift` makes Redshift Serverless instead, for the
+  same history and the same models. It is $1.50 for an hour of computing and nothing while it
+  waits. At 8 RPU-hours a day, which is $2.99, it answers nobody until tomorrow.
 - **Nobody's own rights are used.** The platform takes on a role that may touch the lake and
-  nothing else, and Redshift another one that may only read the history. The tests hold the
-  platform to its role: they read the policy from the same file as Terraform.
+  nothing else. The tests hold it to that role: they read the policies from the same files as
+  Terraform.
 - **A lost answer costs nothing.** If the answer to a commit gets lost on the way, AWS's client
   asks again, Glue refuses the second one, and PyIceberg then deletes the files of a commit that
   [stands](docs/decisions/0019-a-commit-to-glue-is-sent-once.md). Here a commit is sent once, and
@@ -261,10 +264,11 @@ flowchart LR
   known since the last one, and a morning's numbers never have to be kept as a copy of a report.
 - **One definition of every number.** It is in the dbt models. The commands and the checks ask the
   warehouse and count nothing themselves.
-- **Two engines.** The models are written for Trino and for Amazon Redshift, and the few things
-  the two do not agree on are in macros. A test lets dbt build the warehouse with both and
-  compares every row. Redshift has no edition for a desktop, so there dbt's own adapter for it
-  talks to a stand-in, which translates every statement for DuckDB.
+- **Three engines.** The models are written for Trino, Amazon Athena and Amazon Redshift, and the
+  few things they do not agree on are in macros. A test lets dbt build the warehouse with all
+  three and compares every row. Athena and Redshift exist only at AWS, so in the test dbt's own
+  adapters for them talk to stand-ins. Athena's statements run in Trino, which it is made from,
+  and Redshift's are translated for DuckDB.
 - **No late rows missed.** `updated_at` is when a transaction started, not when it was committed.
   An incremental load therefore reads only up to the start of the oldest transaction still open.
 - **Personal data stays out.** Names and phone numbers are not in the contracts, so the database
@@ -344,33 +348,35 @@ row, the clicks and the sellers' files included.
 - `mlh dbt build` runs 38 tests on the data, each before anything else is made from it. Another 13
   give the models a few rows written by hand: a rate announced and taken back, an offer that ends
   at midnight, the day in October that has 25 hours.
-- The lake on AWS is tested without an account: S3, Glue and the roles are imitated, and refuse
-  whatever the platform's role may not do. `make aws-test` checks the Terraform code.
+- The lake on AWS is tested without an account: S3, Glue, Athena's interface and the roles are
+  imitated, and refuse whatever the platform's role may not do. `make aws-test` checks the
+  Terraform code.
 
 A second bookkeeper in plain Python goes through everything the simulator sends, row by row, and
 has to arrive at the same truth. Hypothesis sends the parsers whatever it can think of, and leads
 rows through random lives of changes, deletions, stopped captures and repeated messages: at every
 moment, as known at any other, the history has to say what a plain list of events says.
 
-CI runs all of it with the same Compose file, then the demo and the comparison. Next to that it
-starts Airflow on a shop that has just opened, and lets it do two nights and a rebuild, which is
-`make nights`.
+CI runs all of it with the same Compose file. Next to that it plays the demo and the comparison,
+and starts Airflow on a shop that has just opened, for two nights and a rebuild (`make nights`).
 
 ## Roadmap
 
-| Part                                                                              | Status  |
-| --------------------------------------------------------------------------------- | ------- |
-| 1. The marketplace: its database and a simulator that knows the truth             | 0.1.0   |
-| 2. Ingestion: full, incremental and change data capture from the database         | 0.1.0   |
-| Click events, a delivery company's API, the sellers' price files                  | 0.2.0   |
-| 3. Storage: Iceberg on S3, partitioned by day                                     | 0.1.0   |
-| The history's partitions, chosen by measurement                                   | 0.3.0   |
-| Compaction, and old snapshots expired                                             | 0.5.0   |
-| 4. History: any number as of any moment, "as we knew it then" against "as it was" | 0.3.0   |
-| 5. Warehouse: dbt models on Trino                                                 | 0.4.0   |
-| The same models on Amazon Redshift                                                | 0.6.0*  |
-| 6. Operations: Airflow, backfills, freshness and completeness checks, alerts      | 0.5.0   |
-| 7. AWS with Terraform: S3, Glue and Redshift, created and destroyed by a command  | 0.6.0*  |
+| Part                                                                              | Status |
+| --------------------------------------------------------------------------------- | ------ |
+| 1. The marketplace: its database and a simulator that knows the truth             | 0.1.0  |
+| 2. Ingestion: full, incremental and change data capture from the database         | 0.1.0  |
+| Click events, a delivery company's API, the sellers' price files                  | 0.2.0  |
+| 3. Storage: Iceberg on S3, partitioned by day                                     | 0.1.0  |
+| The history's partitions, chosen by measurement                                   | 0.3.0  |
+| Compaction, and old snapshots expired                                             | 0.5.0  |
+| 4. History: any number as of any moment, "as we knew it then" against "as it was" | 0.3.0  |
+| 5. Warehouse: dbt models on Trino                                                 | 0.4.0  |
+| The same models on Amazon Redshift                                                | 0.6.0* |
+| The same models on Amazon Athena                                                  | 0.7.0* |
+| 6. Operations: Airflow, backfills, freshness and completeness checks, alerts      | 0.5.0  |
+| 7. AWS with Terraform: S3, Glue and Redshift, created and destroyed by a command  | 0.6.0* |
+| The same with Athena, on an account with the Free plan                            | 0.7.0* |
 
 \* Built, and tested against imitations of AWS. The first run on AWS itself is still to come.
 

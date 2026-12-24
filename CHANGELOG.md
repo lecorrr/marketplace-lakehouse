@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.7.0 (2026-12-24)
+
+The lake on AWS with Amazon Athena, which works on an account with the Free plan.
+
+- `make aws-up` now makes the lake with Athena: a bucket, four databases in Glue, a workgroup and
+  a role. The week of the demo costs about 3 cents, and nothing costs anything by the hour.
+  `make aws-up ENGINE=redshift` makes it with Redshift as before, and turns one into the other. A
+  lake that is there keeps its engine.
+- The dbt models run on Athena too. Its tables are Iceberg tables in the lake, and a run adds to
+  them what has become known since the last one, as on the other engines.
+- `mlh --aws status` and the demo say what the engine has cost in the last seven days, Athena or
+  Redshift.
+- `make aws-up` ends by asking the engine something in the platform's role, so a right that is
+  missing shows at once. `make aws-check` no longer turns away an account on the Free plan, unless
+  it is for Redshift.
+- A table that dbt has left without its files, because it was stopped while deleting it, no longer
+  keeps `mlh --aws reset` and the demo from emptying the lake.
+- On GitHub the demo and the comparison of loads have a job of their own.
+- All of this has met only imitations of AWS so far.
+
+`.env.aws` from 0.6.0 still works, and `make install` installs dbt's adapter for Athena.
+
 ## 0.6.0 (2026-12-23)
 
 The lake on AWS: S3, Glue and Amazon Redshift, made and deleted by a command.

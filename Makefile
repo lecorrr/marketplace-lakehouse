@@ -20,10 +20,10 @@ help:
 	@echo "demo         a week of the shop, loaded day by day and checked"
 	@echo "compare      the same week loaded in three ways"
 	@echo ""
-	@echo "The lake on AWS, see docs/aws.md. Only aws-up costs money, and it asks first."
+	@echo "The lake on AWS, see docs/aws.md. Only aws-up can cost money, and it asks first."
 	@echo "aws-test     check the Terraform code (needs Terraform, and no account)"
 	@echo "aws-check    is the account ready for it, and is anything of it there"
-	@echo "aws-up       make the lake and Redshift, and write .env.aws"
+	@echo "aws-up       make the lake and write .env.aws; with ENGINE=redshift not for Athena"
 	@echo "aws-down     delete all of it, and see that nothing is left"
 
 install:
@@ -88,21 +88,30 @@ aws-test:
 	$(terraform) validate
 	$(terraform) test
 
-aws-check:
-	uv run python scripts/aws_account.py check
+# What runs SQL on the lake: athena, which an account on the Free plan has too, or redshift. A lake
+# that is there already keeps the one it has.
+ENGINE ?= $(if $(shell grep -s '^MLH_AWS_REDSHIFT' .env.aws),redshift,athena)
+
+price_of_athena := The week of the demo takes about 3 cents, and waiting is free
+price_of_redshift := Until make aws-down it costs 1.5 cents an hour, and 1.50 dollars for an hour in \
+	which Redshift computes
 
 # Redshift lets in the address from which this is run. When that changes, run it again.
-my_address = -var "my_address=$$(curl --fail --silent --show-error https://checkip.amazonaws.com)"
+my_address = $(if $(filter redshift,$(ENGINE)),-var \
+	"my_address=$$(curl --fail --silent --show-error https://checkip.amazonaws.com)")
+
+aws-check:
+	uv run python scripts/aws_account.py check $(ENGINE)
 
 aws-up: aws-check
 	$(terraform) init -input=false
-	@echo "Nothing is made before you say yes. From then on it costs 1.5 cents an hour until"
-	@echo "make aws-down, and 1.50 dollars for an hour in which Redshift computes: see docs/aws.md."
-	$(terraform) apply $(my_address)
+	@echo "Nothing is made before you say yes. $(price_of_$(ENGINE)): see docs/aws.md."
+	$(terraform) apply -var engine=$(ENGINE) $(my_address)
 	$(terraform) output -raw settings > .env.aws
+	uv run python scripts/aws_account.py ready
 
 aws-down:
 	$(terraform) init -input=false
-	$(terraform) destroy $(my_address)
+	$(terraform) destroy
 	rm -f .env.aws
 	uv run python scripts/aws_account.py left

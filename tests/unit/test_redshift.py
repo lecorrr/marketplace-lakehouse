@@ -2,48 +2,42 @@
 
 from __future__ import annotations
 
-import re
 from collections.abc import Iterator
 from datetime import UTC, date, datetime
 from decimal import Decimal
-from pathlib import Path
 
 import pyarrow as pa
 import pytest
-from support.aws import PASSWORD, USER
-from support.on_aws import lake_on_aws
+from support.aws import imitated_aws
+from support.on_aws import with_redshift
 
 from marketplace_lakehouse.config import Settings
 from marketplace_lakehouse.errors import LakeError
 from marketplace_lakehouse.lake import redshift
 from marketplace_lakehouse.lake.aws import LakeOnAws
-from marketplace_lakehouse.lake.redshift import MADE_BY_DBT, Charged, Redshift
+from marketplace_lakehouse.lake.place import Cost
+from marketplace_lakehouse.lake.redshift import Redshift
 from marketplace_lakehouse.lake.tables import LakeTable
-from marketplace_lakehouse.lake.trino import Trino
-
-WAREHOUSE = Path(__file__).resolve().parents[2] / "warehouse"
 
 
 @pytest.fixture(scope="module")
 def settings() -> Iterator[Settings]:
-    with lake_on_aws(Settings.model_construct(warehouse="marketplace")) as settings:
+    here = Settings.model_construct(warehouse="marketplace")
+    with imitated_aws() as aws, with_redshift(here, aws) as settings:
         yield settings
-
-
-def lake_with(settings: Settings, **others: object) -> LakeOnAws:
-    assert settings.aws is not None
-    aws = settings.aws.model_copy(update=others)
-    return LakeOnAws(aws, loaded="bronze", history="history")
 
 
 @pytest.fixture
 def lake(settings: Settings) -> LakeOnAws:
-    return lake_with(settings)
+    assert settings.aws is not None
+    return LakeOnAws(settings.aws, loaded="bronze", history="history")
 
 
 @pytest.fixture
 def engine(lake: LakeOnAws) -> Redshift:
-    return lake.engine
+    engine = lake.engine
+    assert isinstance(engine, Redshift)
+    return engine
 
 
 def test_values_go_there_and_come_back(engine: Redshift) -> None:
@@ -98,35 +92,17 @@ def test_a_wrong_password(engine: Redshift, monkeypatch: pytest.MonkeyPatch) -> 
         engine.query("SELECT 1")
 
 
-def test_nobody_answers(settings: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_nobody_answers(engine: Redshift, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(redshift, "_PATIENCE_SECONDS", 0)
-    engine = lake_with(settings, redshift_port=9).engine
+    monkeypatch.setattr(engine, "_settings", engine._settings.model_copy(update={"port": 9}))
 
     with pytest.raises(LakeError, match=r"does not answer at 127\.0\.0\.1:9: .*`make aws-up` lets"):
         engine.prepare()
 
 
-def test_what_it_has_cost(
-    settings: Settings, engine: Redshift, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    assert engine.charged() == Charged(rpu_hours=0.5, usd_per_rpu_hour=0.374)
-    elsewhere = lake_with(settings, region="eu-central-1").engine
-    # The secret is in one region only.
-    monkeypatch.setitem(vars(elsewhere), "_login", (USER, PASSWORD))
-    assert elsewhere.charged() == Charged(rpu_hours=0.5, usd_per_rpu_hour=None)
+def test_what_it_has_cost(engine: Redshift, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert engine.cost() == Cost("Redshift", "0.50 RPU-hours", 0.5 * 0.374, "$0.374 each")
 
-
-def test_the_profile_gets_every_variable_it_asks_for(engine: Redshift) -> None:
-    trino = Trino(Settings.model_construct(trino_host="trino", trino_port=1, warehouse="lake"))
-    asked_for = {*re.findall(r"env_var\('(\w+)'", (WAREHOUSE / "profiles.yml").read_text())}
-
-    given = engine.for_dbt().keys() | trino.for_dbt().keys()
-
-    assert asked_for <= given
-    assert {name for name in given - asked_for if name.startswith("MLH_")} == set()
-
-
-def test_what_dbt_makes_is_what_is_dropped() -> None:
-    schemas = re.findall(r"\+schema: (\w+)", (WAREHOUSE / "dbt_project.yml").read_text())
-
-    assert {*schemas} == {*MADE_BY_DBT}
+    # Nobody has written down what it costs there.
+    monkeypatch.setattr(engine, "_region", "eu-central-1")
+    assert engine.cost() == Cost("Redshift", "0.50 RPU-hours")

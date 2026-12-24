@@ -21,7 +21,7 @@ from marketplace_lakehouse.compare import LoadOutcome
 from marketplace_lakehouse.contracts import TableContract
 from marketplace_lakehouse.dbt import DbtRun
 from marketplace_lakehouse.history.build import Built
-from marketplace_lakehouse.lake.redshift import Charged
+from marketplace_lakehouse.lake.place import Cost
 from marketplace_lakehouse.lake.tables import Contents, moment
 from marketplace_lakehouse.lake.upkeep import Tidied
 from marketplace_lakehouse.loads.result import Loaded
@@ -260,10 +260,9 @@ def print_contents(
     )
 
 
-def print_charged(charged: Charged) -> None:
-    hours, price = charged.rpu_hours, charged.usd_per_rpu_hour
-    cost = "" if price is None else f", ${hours * price:.2f} at ${price} each"
-    print(f"Redshift: {hours:.2f} RPU-hours charged in the last 7 days{cost}")
+def print_cost(cost: Cost) -> None:
+    in_dollars = "" if cost.usd is None else f", ${cost.usd:.2f} at {cost.price}"
+    print(f"{cost.engine}: {cost.used} in the last 7 days{in_dollars}")
 
 
 def _size(count: int) -> str:

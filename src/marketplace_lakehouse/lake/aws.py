@@ -1,40 +1,32 @@
-"""The lake on AWS: the files are in S3, Glue is the catalog, and Redshift runs SQL. Terraform makes
-all three, see infrastructure/.
-
-The platform does not work with the rights of the person who starts it. It takes on a role that may
-touch the lake and nothing else, with keys that are good for an hour and are replaced in time.
-"""
+"""The lake on AWS: the files are in S3, Glue is the catalog, and Athena or Redshift runs SQL.
+Terraform makes what they need, see infrastructure/."""
 
 from __future__ import annotations
 
 from collections.abc import Iterable
-from functools import cached_property
+from functools import cached_property, partial
 from typing import Any
 from uuid import uuid4
 
 import boto3
 from botocore.config import Config
-from botocore.credentials import (
-    AssumeRoleCredentialFetcher,
-    CredentialProvider,
-    DeferredRefreshableCredentials,
-)
-from botocore.exceptions import BotoCoreError, ClientError
-from botocore.session import get_session
 from pyiceberg.catalog.glue import GlueCatalog
 from pyiceberg.io import FileIO
 from pyiceberg.typedef import EMPTY_DICT, Identifier, Properties
 
-from marketplace_lakehouse.config import AwsSettings
+from marketplace_lakehouse.config import AthenaSettings, AwsSettings, RedshiftSettings
 from marketplace_lakehouse.errors import LakeError
+from marketplace_lakehouse.lake.athena import Athena
+from marketplace_lakehouse.lake.place import MADE_BY_DBT, Engine
 from marketplace_lakehouse.lake.redshift import Redshift
+from marketplace_lakehouse.lake.role import keys_of, session_with
 
 
 class LakeOnAws:
     def __init__(self, aws: AwsSettings, *, loaded: str, history: str) -> None:
-        """`loaded` and `history` are the two databases in Glue."""
+        """`loaded` and `history` are databases in Glue."""
         self._aws = aws
-        self._databases = (loaded, history)
+        self._loaded = loaded
         self._history = history
 
     @cached_property
@@ -46,66 +38,26 @@ class LakeOnAws:
         return GlueLake(self._session, self._aws.bucket)
 
     @cached_property
-    def engine(self) -> Redshift:
-        return Redshift(self._aws, self._history, self._session)
+    def engine(self) -> Engine:
+        aws = self._aws
+        match aws.engine:
+            case AthenaSettings(workgroup=workgroup):
+                in_role = partial(session_with, aws.role, aws.region)
+                return Athena(aws.region, aws.bucket, workgroup, in_role)
+            case RedshiftSettings() as redshift:
+                return Redshift(aws.region, redshift, self._history, self._session)
 
     def prepare(self) -> None:
-        """Everything but the schema that shows Redshift the history is there already."""
+        """The bucket and the databases are Terraform's, and there already."""
         self.engine.prepare()
 
     def empty(self) -> None:
-        """The bucket and the two databases stay: they are Terraform's."""
-        self.catalog.purge_tables(self._databases)
+        """They stay too."""
+        self.catalog.purge_tables([self._loaded, self._history])
+        if self._aws.athena is not None:
+            # What dbt has made there are tables of the lake.
+            self.catalog.purge_tables(MADE_BY_DBT)
         self.engine.forget()
-
-
-def session_with(role: str, region: str) -> boto3.Session:
-    """A session in this role, which whoever is signed in takes on."""
-    signed_in = boto3.Session(region_name=region)
-    session = get_session()
-    try:
-        keys = signed_in.get_credentials()
-        if keys is None:
-            raise LakeError("nobody is signed in to AWS: `aws login` does it")
-        fetcher = AssumeRoleCredentialFetcher(
-            signed_in.client,
-            keys,
-            role,
-            extra_args={"RoleSessionName": "mlh"},
-        )
-        session.get_component("credential_provider").insert_before("env", _InRole(fetcher))
-        in_role = boto3.Session(botocore_session=session, region_name=region)
-        _keys_of(in_role)
-    except (BotoCoreError, ClientError) as error:
-        raise LakeError(
-            f"cannot take on the role {role}: {error}. `make aws-check` says who is signed in"
-        ) from error
-    return in_role
-
-
-class _InRole(CredentialProvider):
-    METHOD = CANONICAL_NAME = "custom-role"
-
-    def __init__(self, fetcher: AssumeRoleCredentialFetcher) -> None:
-        super().__init__()
-        self._fetcher = fetcher
-
-    def load(self) -> DeferredRefreshableCredentials:
-        return DeferredRefreshableCredentials(self._fetcher.fetch_credentials, self.METHOD)
-
-
-def _keys_of(session: boto3.Session) -> dict[str, str]:
-    """The keys of the moment, under PyIceberg's names for them."""
-    credentials = session.get_credentials()
-    if credentials is None:
-        raise LakeError("there are no keys for AWS")
-    keys = credentials.get_frozen_credentials()
-    named = {
-        "s3.access-key-id": keys.access_key,
-        "s3.secret-access-key": keys.secret_key,
-        "s3.session-token": keys.token,
-    }
-    return {name: key for name, key in named.items() if key is not None}
 
 
 class GlueLake(GlueCatalog):
@@ -128,7 +80,11 @@ class GlueLake(GlueCatalog):
         self, properties: Properties = EMPTY_DICT, location: str | None = None
     ) -> FileIO:
         """Every table is opened with the keys of the moment. PyArrow could not renew them."""
-        return super()._load_file_io({**properties, **_keys_of(self._session)}, location)
+        key, secret, token = keys_of(self._session)
+        keys = {"s3.access-key-id": key, "s3.secret-access-key": secret}
+        if token:
+            keys["s3.session-token"] = token
+        return super()._load_file_io({**properties, **keys}, location)
 
     def _update_glue_table(self, *what: Any, **more: Any) -> None:
         """Sends a commit once and never again by itself.
@@ -159,8 +115,12 @@ class GlueLake(GlueCatalog):
         return f"{folder}-{uuid4().hex[:8]}"
 
     def purge_table(self, identifier: str | Identifier) -> None:
-        """PyIceberg would look for the table's files and delete one after the other."""
-        folder = self.load_table(identifier).location().removeprefix(f"s3://{self._bucket.name}/")
+        """PyIceberg would look for the table's files and delete one after the other. This asks only
+        Glue, so it also works on what is left when dbt has been stopped: dbt deletes the files of
+        a table before the table."""
+        database, name = self.identifier_to_database_and_table(identifier)
+        location = self._get_glue_table(database, name)["StorageDescriptor"]["Location"]
+        folder = location.removeprefix(f"s3://{self._bucket.name}/")
         self.drop_table(identifier)
         self._bucket.objects.filter(Prefix=f"{folder}/").delete()
 

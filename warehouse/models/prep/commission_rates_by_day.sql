@@ -2,7 +2,7 @@
 -- holds from its first day until a later one. It is entered days before it begins or after, and it
 -- can be corrected or taken back. So of the rates that were known at some moment, the one that had
 -- begun last is right, and that is looked at again for every moment at which any of them changed.
-{{ config(materialized='view', bind=binds_views_of_the_lake()) }}
+{{ config(**view_of_the_lake()) }}
 
 with known as (
     {{ known('commission_rates') }}
@@ -50,6 +50,8 @@ in_force as (
         and begun.known_from <= spans.known_from and begun.known_to > spans.known_from
 )
 
-select day, category_id, commission_percent, known_from, known_to
+select
+    day, category_id, commission_percent,
+    {{ stored('known_from') }} as known_from, {{ stored('known_to') }} as known_to
 from in_force
 where place = 1

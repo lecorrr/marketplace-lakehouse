@@ -1,5 +1,5 @@
-"""What dbt makes from the history: on Trino, and with the same lake on AWS, on Redshift. The shop
-is one, and both lakes are loaded from it at the same time."""
+"""What dbt makes from the history: on Trino, and for a lake on AWS on Athena and on Redshift. The
+shop is one, and both lakes are loaded from it at the same time."""
 
 from __future__ import annotations
 
@@ -10,7 +10,9 @@ from decimal import Decimal
 from typing import Any
 
 import pytest
-from support.on_aws import lake_on_aws, other_redshift
+from support.athena_on_trino import address_for_trino
+from support.aws import Imitation, imitated_aws
+from support.on_aws import with_athena, with_redshift
 
 from marketplace_lakehouse.errors import LakeError
 from marketplace_lakehouse.lab import Lab
@@ -28,9 +30,22 @@ Rows = Counter[tuple[object, ...]]
 
 
 @pytest.fixture(scope="module")
-def on_aws(lab: Lab) -> Iterator[Lab]:
-    """S3, Glue and Redshift are imitated, see tests/support."""
-    with lake_on_aws(lab.settings) as settings:
+def aws() -> Iterator[Imitation]:
+    """S3 and Glue, imitated where Trino can find them."""
+    with imitated_aws(address_for_trino()) as aws:
+        yield aws
+
+
+@pytest.fixture(scope="module")
+def on_athena(lab: Lab, aws: Imitation) -> Iterator[Lab]:
+    with with_athena(lab.settings, aws) as settings:
+        yield Lab(settings)
+
+
+@pytest.fixture(scope="module")
+def on_redshift(lab: Lab, aws: Imitation) -> Iterator[Lab]:
+    """It reads the same lake as Athena."""
+    with with_redshift(lab.settings, aws) as settings:
         yield Lab(settings)
 
 
@@ -53,17 +68,20 @@ def everything(lab: Lab) -> dict[str, Rows]:
     return {t["name"]: counted(lab.engine.query(f"SELECT * FROM {t['name']}")) for t in tables}
 
 
-def test_made_day_by_day_it_is_the_same_as_made_at_once(lab: Lab, on_aws: Lab) -> None:
+def test_made_day_by_day_it_is_the_same_as_made_at_once(
+    lab: Lab, on_athena: Lab, on_redshift: Lab
+) -> None:
     lab.simulation.open(PROFILES["tiny"], seed=7, start=START)
     lab.start_capture()
     for day in range(DAYS + 1):
         if day:
             lab.simulation.advance()
-        for lake in (lab, on_aws):
-            for result in [*lake.load(), *lake.build()] if day else []:
-                assert hasattr(result, "table"), result
-            if day in WITH_DBT_AFTER:
-                run = lake.run_dbt("build" if day == DAYS else "run", quiet=True)
+            for lake in (lab, on_athena):
+                for result in [*lake.load(), *lake.build()]:
+                    assert hasattr(result, "table"), result
+        if day in WITH_DBT_AFTER:
+            for engine in (lab, on_athena, on_redshift):
+                run = engine.run_dbt("build" if day == DAYS else "run", quiet=True)
                 assert run.well, run.results
     day_by_day = everything(lab)
 
@@ -75,17 +93,45 @@ def test_made_day_by_day_it_is_the_same_as_made_at_once(lab: Lab, on_aws: Lab) -
     assert {name for name, rows in at_once.items() if rows != day_by_day[name]} == set()
 
 
-def test_on_aws_it_is_the_same_as_here(lab: Lab, on_aws: Lab) -> None:
-    here, there = everything(lab), everything(on_aws)
+def test_on_aws_it_is_the_same_as_here(lab: Lab, on_athena: Lab, on_redshift: Lab) -> None:
+    here = everything(lab)
 
-    assert here.keys() == there.keys()
-    assert {name for name, rows in here.items() if rows != there[name]} == set()
+    for engine in (on_athena, on_redshift):
+        there = everything(engine)
+        assert here.keys() == there.keys()
+        assert {name for name, rows in here.items() if rows != there[name]} == set()
 
 
-def test_the_zone_of_the_lakes_times_makes_no_difference_to_redshift(on_aws: Lab) -> None:
+def test_a_run_on_athena_that_was_stopped_is_made_good(on_athena: Lab) -> None:
+    """There dbt deletes what it brings again before it has made it."""
+    before = everything(on_athena)
+    ask = on_athena.engine.query
+    for table in ("prep.orders_by_day", "prep.clicks_by_day", "marts.sales_ledger"):
+        ask(f"DELETE FROM {table} WHERE known_at >= (SELECT max(known_at) FROM {table})")
+    ask("DELETE FROM marts.fct_sessions WHERE day >= (SELECT max(day) FROM marts.fct_sessions)")
+    assert everything(on_athena) != before
+
+    assert on_athena.run_dbt("build", quiet=True).well
+
+    assert everything(on_athena) == before
+
+
+def test_athena_would_not_write_a_zone(on_athena: Lab) -> None:
+    """So the stand-in must not either, or it could not tell when a model does."""
+    with pytest.raises(LakeError, match=r"Unsupported Hive type: timestamp\(6\) with time zone"):
+        on_athena.engine.query(
+            'create table "awsdatacatalog"."prep"."moments" with (table_type=\'iceberg\', '
+            "is_external=false, location='s3://lake/prep/moments', format='parquet') as "
+            "SELECT _known_from FROM history.sellers"
+        )
+
+
+def test_the_zone_of_the_lakes_times_makes_no_difference_to_redshift(
+    lab: Lab, on_redshift: Lab, aws: Imitation
+) -> None:
     """In one place AWS says that it shows them without their zone, in another with it."""
-    here = everything(on_aws)
-    with other_redshift(on_aws.settings, on_aws.catalog, with_zones=True) as settings:
+    here = everything(on_redshift)
+    with with_redshift(lab.settings, aws, with_zones=True) as settings:
         other = Lab(settings)
 
         assert other.run_dbt("build", quiet=True).well
@@ -94,9 +140,9 @@ def test_the_zone_of_the_lakes_times_makes_no_difference_to_redshift(on_aws: Lab
     assert {name for name, rows in here.items() if rows != there[name]} == set()
 
 
-def test_every_number_is_what_the_shop_says(lab: Lab, on_aws: Lab) -> None:
-    for lake in (lab, on_aws):
-        checks = lake.compare_with_truth()
+def test_every_number_is_what_the_shop_says(lab: Lab, on_athena: Lab, on_redshift: Lab) -> None:
+    for engine in (lab, on_athena, on_redshift):
+        checks = engine.compare_with_truth()
 
         assert len(checks) == 20 * DAYS * (DAYS + 1) / 2
         assert [check for check in checks if not check.equal] == []

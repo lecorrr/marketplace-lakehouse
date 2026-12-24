@@ -1,3 +1,4 @@
+{{ config(**grows()) }}
 {% set since = last_known() %}
 
 -- What was added to the offers and taken away on each day. Added up over the days until some day
@@ -18,7 +19,7 @@ with steps as (
 )
 
 select
-    day, known_at,
+    day, {{ stored('known_at') }} as known_at,
     sum(offers) as offers, sum(on_sale) as offers_on_sale,
     cast(sum(price) as decimal(18, 2)) as price_total
 from steps

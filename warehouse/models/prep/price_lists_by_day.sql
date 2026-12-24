@@ -1,3 +1,4 @@
+{{ config(**grows()) }}
 {% set since = last_known() %}
 
 with lines as (
@@ -10,7 +11,7 @@ steps as (
 )
 
 select
-    day, known_at,
+    day, {{ stored('known_at') }} as known_at,
     sum(products_listed) as products_listed,
     cast(sum(prices_listed) as decimal(18, 2)) as prices_listed
 from steps

@@ -24,3 +24,6 @@ adapter does not know that way, and there would have to be two ways of asking.
 
 **Consequences.** Who changes the address, by a new line or a VPN, has to run `make aws-up` again.
 A warehouse that people work with every day would need the network without the door.
+
+**Since 0.7.0** Redshift is there only when it is asked for, with `make aws-up ENGINE=redshift`:
+[decision 22](0022-athena-unless-redshift-is-asked-for.md).

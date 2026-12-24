@@ -1,3 +1,4 @@
+{{ config(**grows()) }}
 {% set since = last_known() %}
 
 -- An event counts since it was first heard of, and a visitor since the first of his events of the
@@ -28,7 +29,7 @@ steps as (
 )
 
 select
-    day, known_at,
+    day, {{ stored('known_at') }} as known_at,
     sum(visitors) as visitors, sum(searches) as searches, sum(product_views) as product_views,
     sum(added_to_cart) as added_to_cart, sum(purchases) as purchases
 from steps

@@ -11,7 +11,9 @@ parcels as (
 select
     shipments.id as shipment_id, shipments.order_id, shipments.seller_id,
     shipments.carrier, shipments.tracking_number, shipments.status,
-    shipments.created_at as sent_at, parcels.accepted_at, parcels.delivered_at,
+    {{ stored('shipments.created_at') }} as sent_at,
+    {{ stored('parcels.accepted_at') }} as accepted_at,
+    {{ stored('parcels.delivered_at') }} as delivered_at,
     -- From the seconds, because the engines do not agree on what a difference in hours is.
     cast(
         {{ dbt.datediff('parcels.accepted_at', 'parcels.delivered_at', 'second') }} / 3600.0

@@ -1,7 +1,7 @@
 [project]
 name = "marketplace-lakehouse"
-version = "0.6.0"
-description = "Data platform for an online marketplace: PostgreSQL, Kafka events, a partner's API and files in Apache Iceberg on S3, a dbt warehouse on Trino or Amazon Redshift, run by Airflow, and any number as of any moment"
+version = "0.7.0"
+description = "Data platform for an online marketplace: PostgreSQL, Kafka events, a partner's API and files in Apache Iceberg on S3, a dbt warehouse on Trino, Amazon Athena or Amazon Redshift, run by Airflow, and any number as of any moment"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -45,7 +45,7 @@ dev = [
     "pytest>=9.0",
     "ruff>=0.15",
     "sqlglot>=30",
-    "types-boto3-lite[glue,s3,secretsmanager,sts]>=1.42",
+    "types-boto3-lite[athena,glue,s3,secretsmanager,sts]>=1.42",
     "types-openpyxl>=3.1.5",
 ]
 
@@ -163,6 +163,7 @@ source_modules = ["marketplace_lakehouse.loads", "marketplace_lakehouse.shop"]
 forbidden_modules = [
     "marketplace_lakehouse.dbt",
     "marketplace_lakehouse.history",
+    "marketplace_lakehouse.lake.athena",
     "marketplace_lakehouse.lake.redshift",
     "marketplace_lakehouse.lake.trino",
     "marketplace_lakehouse.marts",

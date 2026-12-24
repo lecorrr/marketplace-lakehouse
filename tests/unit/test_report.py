@@ -16,6 +16,7 @@ from marketplace_lakehouse.checks.truth import TruthCheck
 from marketplace_lakehouse.checks.volumes import Volume
 from marketplace_lakehouse.compare import LoadOutcome
 from marketplace_lakehouse.dbt import DbtRun
+from marketplace_lakehouse.lake.place import Cost
 from marketplace_lakehouse.lake.upkeep import Shape, Tidied
 from marketplace_lakehouse.shop.day import Truth
 from marketplace_lakehouse.sources.capture import Slot
@@ -126,6 +127,16 @@ def test_what_was_tidied(capsys: Print) -> None:
     title, line = printed(capsys)
     assert title == "files MB snapshots"
     assert line == "bronze.clicks 1,042 -> 6 12.67 -> 9.37 365 -> 7"
+
+
+def test_what_an_engine_has_cost(capsys: Print) -> None:
+    report.print_cost(Cost("Athena", "3 queries, counted as 0.25 GB", 0.00123, "$5 a TB"))
+    report.print_cost(Cost("Redshift", "0.50 RPU-hours"))
+
+    assert capsys.readouterr().out.splitlines() == [
+        "Athena: 3 queries, counted as 0.25 GB in the last 7 days, $0.00 at $5 a TB",
+        "Redshift: 0.50 RPU-hours in the last 7 days",
+    ]
 
 
 def test_what_dbt_has_done(capsys: Print) -> None:

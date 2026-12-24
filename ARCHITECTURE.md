@@ -17,7 +17,7 @@ and the lint-imports step of `make check` enforces that.
 | `history`   | every version of every row, made from what was loaded, and the shop as of any moment                                   |
 | `marts`     | asks the warehouse for the daily numbers                                                                               |
 | `sources`   | reading: PostgreSQL, Kafka, Kafka Connect, the delivery company's API, the inbox; and turning what they give into rows |
-| `lake`      | Iceberg: the catalog, here or on AWS, tables that know how far they are loaded, their upkeep, and Trino or Redshift    |
+| `lake`      | Iceberg: the catalog, here or on AWS, tables that know how far they are loaded, their upkeep, and the engine for SQL   |
 | `dbt`       | runs dbt with the platform's settings                                                                                  |
 | `config`    | settings from the environment and `.env`                                                                               |
 | `clock`     | what time it was in the shop when something happened here                                                              |
@@ -186,9 +186,11 @@ The tables by day have to add up to the history, or there are no daily numbers.
 each item. So all statements together add up to the commission of all days, to the kopeck.
 
 A day is a day in Kyiv, and everything is stored in UTC. Only the macros in `macros/time.sql` know
-how to get from one to the other, and there Trino and Redshift get different SQL. On Trino a
-moment has a zone. On Redshift it is a `TIMESTAMP` in UTC, which is how Redshift shows the times
-of an Iceberg table; whatever is made there is kept in the same way.
+how to get from one to the other, and there every engine gets SQL of its own. On Trino a moment
+has a zone. On Redshift it is a `TIMESTAMP` in UTC, which is how Redshift shows the times of an
+Iceberg table; whatever is made there is kept in the same way. Athena finds moments with a zone in
+the history and can write only such without one, so a model says `stored(...)` where a moment goes
+into a table.
 
 **Trino** has a catalog for every warehouse, with the same name. `mlh prepare` and `mlh dbt`
 create it when it is not there, because Trino keeps its catalogs in its container.
@@ -197,12 +199,12 @@ create it when it is not there, because Trino keeps its catalogs in its containe
 
 `--aws` changes two things and nothing else, and both are in `lake/place.py` as protocols:
 
-| What                             | Here (`lake/here.py`)              | On AWS (`lake/aws.py`)                         |
-| -------------------------------- | ---------------------------------- | ---------------------------------------------- |
-| The catalog, as PyIceberg's      | Lakekeeper, over its REST protocol | Glue, with the files in S3                     |
-| The engine for dbt and questions | Trino, which has a catalog of it   | Redshift Serverless, with an external schema   |
-| Who keeps `prep` and `marts`     | the lake, as Iceberg tables        | Redshift, in its own storage                   |
-| Who makes the place              | `mlh prepare`                      | Terraform; `mlh` only makes what is in it      |
+| What                             | Here (`lake/here.py`)              | On AWS (`lake/aws.py`)                                      |
+| -------------------------------- | ---------------------------------- | ----------------------------------------------------------- |
+| The catalog, as PyIceberg's      | Lakekeeper, over its REST protocol | Glue, with the files in S3                                  |
+| The engine for dbt and questions | Trino, which has a catalog of it   | Athena, on Glue; or Redshift Serverless, by external schema |
+| Who keeps `prep` and `marts`     | the lake, as Iceberg tables        | with Athena the lake too; Redshift in its own storage       |
+| Who makes the place              | `mlh prepare`                      | Terraform; `mlh` only makes what is in it                   |
 
 Loads, builds and checks get the catalog and the engine from `lab` and cannot tell them apart. How
 far each table is loaded is in the table, so both lakes can be filled from one shop, each at its
@@ -214,10 +216,12 @@ the keys of the moment, because a role's keys end after an hour; a commit is sen
 no other table ever had, and is deleted with it; and it makes no database, because those are
 Terraform's.
 
-The settings are in `.env.aws`, which `make aws-up` writes from what Terraform has made. There is
-no secret in it. [docs/aws.md](docs/aws.md) has the steps, the prices and who may do what,
-[decision 20](docs/decisions/0020-the-platform-has-a-role-of-its-own.md) and
-[21](docs/decisions/0021-redshift-is-there-only-while-it-is-needed.md) the reasons.
+The settings are in `.env.aws`, which `make aws-up` writes from what Terraform has made. They say
+which of the two engines there is. There is no secret in them. [docs/aws.md](docs/aws.md) has the
+steps, the prices and who may do what, and three decisions have the reasons: why the platform has
+[a role of its own](docs/decisions/0020-the-platform-has-a-role-of-its-own.md), how
+[Redshift](docs/decisions/0021-redshift-is-there-only-while-it-is-needed.md) is kept cheap, and
+why [Athena](docs/decisions/0022-athena-unless-redshift-is-asked-for.md) comes first.
 
 ## Nights: what Airflow does
 
@@ -347,7 +351,7 @@ Airflow's container has all of `.env`, because it also prepares the simulated sh
 For a real shop it would have the passwords of `lake_reader` and `lake_cdc`, the store's keys and
 the API's, and nothing that can write to the shop.
 
-On AWS there are two roles, which [docs/aws.md](docs/aws.md#who-may-do-what-there) describes.
+On AWS there are other roles, which [docs/aws.md](docs/aws.md#who-may-do-what-there) describes.
 
 The clicks carry an address and a browser's name, the parcels the name and the phone number of
 whoever gets them. The contracts list them under `not_shared` and they are never put into a row.

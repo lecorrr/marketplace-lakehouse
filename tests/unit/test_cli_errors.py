@@ -84,6 +84,22 @@ def test_a_lake_on_aws_that_nobody_has_made(
     assert said.endswith(". `make aws-up` makes a lake on AWS and writes .env.aws\n")
 
 
+def test_a_lake_on_aws_has_one_engine(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    settings = {"REGION": "r", "BUCKET": "b", "ROLE": "p", "ATHENA_WORKGROUP": "w"}
+    redshift = {f"REDSHIFT_{name}": name for name in ("HOST", "DATABASE", "SECRET", "ROLE")}
+    (tmp_path / ".env.aws").write_text(
+        "".join(f"MLH_AWS_{name}={value}\n" for name, value in (settings | redshift).items())
+    )
+
+    assert cli.main(["--aws", "status"]) == 1
+
+    said = capsys.readouterr().err
+    assert "the settings of one engine are needed, Athena's or Redshift's. `make aws-up`" in said
+
+
 def test_a_mistake_in_the_program_is_not(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(KeyError):
         failing(monkeypatch, KeyError("a bug"))

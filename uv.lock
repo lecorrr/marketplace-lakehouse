@@ -830,7 +830,7 @@ wheels = [
 
 [[package]]
 name = "marketplace-lakehouse"
-version = "0.6.0"
+version = "0.7.0"
 source = { editable = "." }
 dependencies = [
     { name = "adbc-driver-manager" },
@@ -866,7 +866,7 @@ dev = [
     { name = "pytest" },
     { name = "ruff" },
     { name = "sqlglot" },
-    { name = "types-boto3-lite", extra = ["glue", "s3", "secretsmanager", "sts"] },
+    { name = "types-boto3-lite", extra = ["athena", "glue", "s3", "secretsmanager", "sts"] },
     { name = "types-openpyxl" },
 ]
 
@@ -905,7 +905,7 @@ dev = [
     { name = "pytest", specifier = ">=9.0" },
     { name = "ruff", specifier = ">=0.15" },
     { name = "sqlglot", specifier = ">=30" },
-    { name = "types-boto3-lite", extras = ["glue", "s3", "secretsmanager", "sts"], specifier = ">=1.42" },
+    { name = "types-boto3-lite", extras = ["athena", "glue", "s3", "secretsmanager", "sts"], specifier = ">=1.42" },
     { name = "types-openpyxl", specifier = ">=3.1.5" },
 ]
 
@@ -1603,6 +1603,15 @@ wheels = [
 ]
 
 [[package]]
+name = "types-boto3-athena"
+version = "1.44.23"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/7b/3a/a8534eddcb9d53f8af84ccf307982dc255bb458176e35a7da6e2144fdcae/types_boto3_athena-1.44.23.tar.gz", hash = "sha256:02da4b6f7d614261c47f9c7a9e3ea9ebf2e914bf59958140248b12ac51220efc", size = 40080, upload-time = "2026-12-11T09:44:24.695Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/c7/29/551852831b19e09f3cc5129d6f49953e50a15f6828dd8cd1593ce6b9ad9c/types_boto3_athena-1.44.23-py3-none-any.whl", hash = "sha256:3c9a2622af570d1af3e77fe6f368c41e4c58debb7c7a5c27554497691e683ed9", size = 44834, upload-time = "2026-12-11T09:44:21.731Z" },
+]
+
+[[package]]
 name = "types-boto3-glue"
 version = "1.44.8"
 source = { registry = "https://pypi.org/simple" }
@@ -1625,6 +1634,9 @@ wheels = [
 ]
 
 [package.optional-dependencies]
+athena = [
+    { name = "types-boto3-athena" },
+]
 glue = [
     { name = "types-boto3-glue" },
 ]

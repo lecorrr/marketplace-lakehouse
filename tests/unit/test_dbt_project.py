@@ -3,17 +3,54 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import ModuleType
 
 import pytest
-from support.redshift import compiled, objections
+from support import athena, redshift
+from support.dbt_project import compiled
 
 
-def test_everything_can_be_written_for_redshift(tmp_path: Path) -> None:
-    statements = compiled(tmp_path)
+@pytest.mark.parametrize("engine", [athena, redshift])
+def test_everything_can_be_written_for_the_engines_on_aws(
+    engine: ModuleType, tmp_path: Path
+) -> None:
+    statements = compiled(engine.__name__.rpartition(".")[2], tmp_path)
 
     assert len(statements) > 50
-    found = {name: objections(sql) for name, sql in statements.items()}
+    found = {name: engine.objections(sql) for name, sql in statements.items()}
     assert {name: said for name, said in found.items() if said} == {}
+
+
+@pytest.mark.parametrize(
+    ("sql", "objection"),
+    [
+        ("SELECT max_by(a, b) FROM t", "nobody has looked up ArgMax"),
+        ("SELECT json_scalar(a) FROM t", "nobody has looked up json_scalar"),
+        ("SELECT a - INTERVAL '0.000001' SECOND FROM t", "an interval has whole milliseconds only"),
+        (
+            "SELECT a AT TIME ZONE 'Europe/Kyiv' FROM t",
+            "nobody has looked up the time zone Europe/Kyiv",
+        ),
+        (
+            "SELECT with_timezone(a, 'Europe/Kyiv') FROM t",
+            "nobody has looked up the time zone Europe/Kyiv",
+        ),
+    ],
+)
+def test_what_athena_would_not_take_is_found(sql: str, objection: str) -> None:
+    assert athena.objections(sql) == {objection}
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT to_milliseconds(a - b), CASE WHEN c THEN 1 ELSE 2 END FROM t",
+        "SELECT CAST(with_timezone(a, 'Europe/Kiev') AT TIME ZONE 'UTC' AS timestamp(6)) FROM t",
+        "DELETE FROM t WHERE day IN (SELECT CAST(a AS date) FROM u)",
+    ],
+)
+def test_what_athena_takes_is_left_alone(sql: str) -> None:
+    assert athena.objections(sql) == set()
 
 
 @pytest.mark.parametrize(
@@ -37,7 +74,7 @@ def test_everything_can_be_written_for_redshift(tmp_path: Path) -> None:
     ],
 )
 def test_what_redshift_would_not_take_is_found(sql: str, objection: str) -> None:
-    assert objections(sql) == {objection}
+    assert redshift.objections(sql) == {objection}
 
 
 @pytest.mark.parametrize(
@@ -49,4 +86,4 @@ def test_what_redshift_would_not_take_is_found(sql: str, objection: str) -> None
     ],
 )
 def test_what_redshift_takes_is_left_alone(sql: str) -> None:
-    assert objections(sql) == set()
+    assert redshift.objections(sql) == set()

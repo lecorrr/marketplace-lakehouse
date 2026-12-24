@@ -1,5 +1,5 @@
 """AWS, imitated by moto in the tests' own process: S3, Glue, roles and secrets, with what Terraform
-would have made in them. Redshift's tables are not a part of it, see redshift.py."""
+would have made in them. The engines are not a part of it, see athena.py and redshift.py."""
 
 from __future__ import annotations
 
@@ -16,20 +16,49 @@ from moto.glue.responses import GlueResponse
 from moto.moto_api._internal.models import moto_api_backend
 from moto.server import ThreadedMotoServer
 
-from marketplace_lakehouse.config import AwsSettings
-from support.role import HeldToTheRole
+from marketplace_lakehouse.config import AthenaSettings, AwsSettings, RedshiftSettings
+from support.athena import AthenaApi
+from support.rest import Request, Rest, signed
+from support.role import HeldToTheRole, Names
 
 ACCOUNT = "123456789012"
 REGION = "eu-north-1"
 BUCKET = "marketplace-lakehouse"
+ANSWERS = "athena"
+WORKGROUP = "marketplace-lakehouse"
 USER, PASSWORD = "admin", "made up by AWS"
 
 
 class Imitation:
-    """`settings` are those that Terraform would have written."""
+    """One lake with either engine. Each has settings, as Terraform would have written them."""
 
-    def __init__(self, settings: AwsSettings) -> None:
-        self.settings = settings
+    def __init__(self, address: str, secret: str) -> None:
+        self.address = address
+        # With Redshift's password.
+        self.secret = secret
+        self.with_athena = AwsSettings(
+            _env_file=None,
+            region=REGION,
+            bucket=BUCKET,
+            role=f"arn:aws:iam::{ACCOUNT}:role/platform-with-athena",
+            athena=AthenaSettings(workgroup=WORKGROUP),
+        )
+        self.with_redshift = AwsSettings(
+            _env_file=None,
+            region=REGION,
+            bucket=BUCKET,
+            role=f"arn:aws:iam::{ACCOUNT}:role/platform-with-redshift",
+            redshift=RedshiftSettings(
+                host="127.0.0.1",
+                database="marketplace",
+                secret=secret,
+                role=f"arn:aws:iam::{ACCOUNT}:role/marketplace-lakehouse-redshift",
+            ),
+        )
+        # Whoever wants to ask Athena says first what runs the statements.
+        self.athena: AthenaApi | None = None
+        # What each role may do, and whose keys there are.
+        self.held: HeldToTheRole
         # While this holds, a change of a table in Glue is made and the answer to it is lost.
         self.loses_answers = False
         # What the services say that moto does not know, by the name of the question.
@@ -42,30 +71,42 @@ class Imitation:
 
     def in_front_of(self, aws: Any) -> Any:
         """Both are WSGI applications."""
+        athena = Rest("athena")
 
-        def answer(request: dict[str, Any], respond: Any) -> Iterable[bytes]:
-            question = request.get("HTTP_X_AMZ_TARGET")
-            if question not in self.answers:
+        def answer(request: Request, respond: Any) -> Iterable[bytes]:
+            said = self.answers.get(request.get("HTTP_X_AMZ_TARGET", ""))
+            if signed(request)[1] == "athena":
+                operation, asked = athena.asked(request)
+                if "Quer" in operation:
+                    said = self._of_athena(operation, asked)
+            if said is None:
                 return aws(request, respond)  # type: ignore[no-any-return]
-            said = self.answers[question]
             # An error says of which type it is.
             code = "400 Bad Request" if "__type" in said else "200 OK"
-            respond(code, [("Content-Type", "application/x-amz-json-1.1")])
+            respond(code, [("Content-Type", "application/json")])
             return [json.dumps(said).encode()]
 
         return answer
 
+    def _of_athena(self, operation: str, asked: dict[str, Any]) -> dict[str, Any]:
+        assert self.athena is not None, "nobody has said what runs the statements"
+        try:
+            return self.athena(operation, asked)
+        except ValueError as error:
+            return {"__type": "InvalidRequestException", "Message": str(error)}
+
 
 @contextmanager
-def imitated_aws() -> Iterator[Imitation]:
+def imitated_aws(host: str = "127.0.0.1") -> Iterator[Imitation]:
     """Every client of AWS that is made in the meantime goes there, and none to AWS itself."""
     # It would tell of every request.
     logging.getLogger("werkzeug").setLevel(logging.ERROR)
-    server = ThreadedMotoServer(ip_address="127.0.0.1", port=0, verbose=False)
+    server = ThreadedMotoServer(ip_address=host, port=0, verbose=False)
     server.start()
-    host, port = server.get_host_and_port()
+    _, port = server.get_host_and_port()
+    address = f"http://{host}:{port}"
     with pytest.MonkeyPatch.context() as patch:
-        patch.setenv("AWS_ENDPOINT_URL", f"http://{host}:{port}")
+        patch.setenv("AWS_ENDPOINT_URL", address)
         patch.setenv("AWS_ACCESS_KEY_ID", "somebody")
         patch.setenv("AWS_SECRET_ACCESS_KEY", "who is signed in")
         for name in ("AWS_SESSION_TOKEN", "AWS_PROFILE", "AWS_DEFAULT_PROFILE"):
@@ -73,16 +114,20 @@ def imitated_aws() -> Iterator[Imitation]:
         for name in ("AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE"):
             patch.setenv(name, "/dev/null")
         patch.setenv("AWS_EC2_METADATA_DISABLED", "true")
-        imitation = Imitation(_made_by_terraform())
+        secret = _made_by_terraform()
+        imitation = Imitation(address, secret)
         _behave_like_glue(patch, imitation)
         web = server._server
         assert web is not None
-        web.app = HeldToTheRole(
-            imitation.in_front_of(web.app),
+        names = Names(
             bucket=f"arn:aws:s3:::{BUCKET}",
+            answers=ANSWERS,
             glue=f"arn:aws:glue:{REGION}:{ACCOUNT}",
-            secret=imitation.settings.redshift_secret,
+            workgroup=f"arn:aws:athena:{REGION}:{ACCOUNT}:workgroup/{WORKGROUP}",
+            secret=secret,
         )
+        engines = {imitation.with_athena.role: "athena", imitation.with_redshift.role: "redshift"}
+        web.app = imitation.held = HeldToTheRole(imitation.in_front_of(web.app), names, engines)
         try:
             yield imitation
         finally:
@@ -91,29 +136,28 @@ def imitated_aws() -> Iterator[Imitation]:
             moto_api_backend.reset()
 
 
-def _made_by_terraform() -> AwsSettings:
+def _made_by_terraform() -> str:
+    """Returns the secret of Redshift."""
     session = boto3.Session(region_name=REGION)
     session.client("s3").create_bucket(
         Bucket=BUCKET, CreateBucketConfiguration={"LocationConstraint": REGION}
     )
-    for name in ("bronze", "history"):
+    for name in ("bronze", "history", "prep", "marts"):
         session.client("glue").create_database(
             DatabaseInput={"Name": name, "LocationUri": f"s3://{BUCKET}/{name}"}
         )
-    secret = session.client("secretsmanager").create_secret(
+    session.client("athena").create_work_group(
+        Name=WORKGROUP,
+        Configuration={
+            "EnforceWorkGroupConfiguration": True,
+            "ResultConfiguration": {"OutputLocation": f"s3://{BUCKET}/{ANSWERS}/"},
+        },
+    )
+    secret: str = session.client("secretsmanager").create_secret(
         Name="redshift!marketplace-lakehouse-admin",
         SecretString=json.dumps({"username": USER, "password": PASSWORD}),
-    )
-    return AwsSettings(
-        _env_file=None,
-        region=REGION,
-        bucket=BUCKET,
-        role=f"arn:aws:iam::{ACCOUNT}:role/marketplace-lakehouse-platform",
-        redshift_host="127.0.0.1",
-        redshift_database="marketplace",
-        redshift_secret=secret["ARN"],
-        redshift_role=f"arn:aws:iam::{ACCOUNT}:role/marketplace-lakehouse-redshift",
-    )
+    )["ARN"]
+    return secret
 
 
 def _behave_like_glue(patch: pytest.MonkeyPatch, imitation: Imitation) -> None:

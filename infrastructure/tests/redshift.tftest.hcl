@@ -1,4 +1,4 @@
-# Everything is made here without an account: the provider only pretends.
+# The lake with Redshift. Everything is made here without an account: the provider only pretends.
 
 mock_provider "aws" {
   mock_data "aws_caller_identity" {
@@ -13,6 +13,9 @@ mock_provider "aws" {
       arn = "arn:aws:s3:::marketplace-lakehouse-20261223"
     }
   }
+  mock_resource "aws_iam_role" {
+    defaults = { arn = "arn:aws:iam::123456789012:role/platform" }
+  }
   mock_resource "aws_redshiftserverless_namespace" {
     defaults = { admin_password_secret_arn = "arn:aws:secretsmanager:eu-north-1:123456789012:secret:made-by-redshift" }
   }
@@ -24,21 +27,17 @@ mock_provider "aws" {
   }
 }
 
-override_resource {
-  target = aws_iam_role.platform
-  values = { id = "platform", arn = "arn:aws:iam::123456789012:role/platform" }
-}
-
-override_resource {
-  target = aws_iam_role.redshift
-  values = { id = "redshift", arn = "arn:aws:iam::123456789012:role/redshift" }
-}
-
 variables {
+  engine     = "redshift"
   my_address = "203.0.113.7"
 }
 
 run "the_platform_is_told_where_everything_is" {
+  override_resource {
+    target = module.redshift[0].aws_iam_role.redshift
+    values = { arn = "arn:aws:iam::123456789012:role/redshift" }
+  }
+
   assert {
     condition     = output.settings == <<-EOT
       MLH_AWS_REGION=eu-north-1
@@ -52,25 +51,10 @@ run "the_platform_is_told_where_everything_is" {
     EOT
     error_message = "This would be .env.aws: ${output.settings}"
   }
-}
-
-run "one_address_is_let_in" {
-  assert {
-    condition     = aws_vpc_security_group_ingress_rule.me.cidr_ipv4 == "203.0.113.7/32"
-    error_message = "Redshift is open to ${aws_vpc_security_group_ingress_rule.me.cidr_ipv4}"
-  }
-}
-
-run "computing_stops_at_the_limits" {
-  variables {
-    rpu_hours_a_day = 2
-  }
 
   assert {
-    condition = {
-      for period, limit in aws_redshiftserverless_usage_limit.computing : period => "${limit.breach_action} at ${limit.amount}"
-    } == { daily = "deactivate at 2", monthly = "deactivate at 20" }
-    error_message = "Redshift would go on."
+    condition     = length(module.athena) == 0
+    error_message = "Athena is there too"
   }
 }
 
@@ -84,10 +68,64 @@ run "an_open_door_is_refused" {
   expect_failures = [var.my_address]
 }
 
-run "half_an_hour_is_no_limit" {
+run "nobody_knows_whom_to_let_in" {
   command = plan
 
   variables {
+    my_address = null
+  }
+
+  expect_failures = [var.my_address]
+}
+
+run "one_address_is_let_in" {
+  module {
+    source = "./redshift"
+  }
+
+  variables {
+    bucket = "arn:aws:s3:::lake"
+    glue   = "arn:aws:glue:eu-north-1:123456789012"
+    role   = "platform"
+  }
+
+  assert {
+    condition     = aws_vpc_security_group_ingress_rule.me.cidr_ipv4 == "203.0.113.7/32"
+    error_message = "Redshift is open to ${aws_vpc_security_group_ingress_rule.me.cidr_ipv4}"
+  }
+}
+
+run "computing_stops_at_the_limits" {
+  module {
+    source = "./redshift"
+  }
+
+  variables {
+    bucket          = "arn:aws:s3:::lake"
+    glue            = "arn:aws:glue:eu-north-1:123456789012"
+    role            = "platform"
+    rpu_hours_a_day = 2
+  }
+
+  assert {
+    condition = {
+      for period, limit in aws_redshiftserverless_usage_limit.computing : period => "${limit.breach_action} at ${limit.amount}"
+    } == { daily = "deactivate at 2", monthly = "deactivate at 20" }
+    error_message = "Redshift would go on."
+  }
+}
+
+run "half_an_hour_is_no_limit" {
+  command = plan
+
+  module {
+    source = "./redshift"
+  }
+
+  variables {
+    bucket            = "arn:aws:s3:::lake"
+    glue              = "arn:aws:glue:eu-north-1:123456789012"
+    role              = "platform"
     rpu_hours_a_day   = 0.5
     rpu_hours_a_month = 0
   }

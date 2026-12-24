@@ -328,6 +328,20 @@ says who is signed in:
 - Somebody of another account than the one in `.env.aws`: `aws sts get-caller-identity` shows the
   account's number.
 
+## `The lake is there, and its engine cannot be asked: ...`
+
+`make aws-up` has made everything, and for two minutes the platform's role could not get an
+answer. What AWS has said is at the end of the line. If it is about rights that are missing, run
+`uv run python scripts/aws_account.py ready` after some minutes: new rights take a while to
+arrive. If it stays like this, the role lacks a right that only the real AWS asks for. The
+policies are in `infrastructure`, as `platform.json.tftpl`.
+
+## `Athena: ... Bytes scanned limit was exceeded`
+
+A query is stopped when it has read a gigabyte. The demo's largest reads 25 MB, so look at the
+query first. For a larger shop raise `bytes_scanned_cutoff_per_query` in
+`infrastructure/athena/warehouse.tf` and run `make aws-up`. A gigabyte costs half a cent.
+
 ## `Redshift does not answer at ...`
 
 It lets in one address, the one this machine had at `make aws-up`. After a change of the line, or
@@ -342,15 +356,16 @@ It answers nobody until the next day (8 RPU-hours) or the next month (20), not e
 asked what has taken so much. The console shows that, under Redshift, Serverless dashboard. The
 demo needs about one RPU-hour.
 
-If it was real work, raise the limit in `infrastructure/variables.tf` and run `make aws-up`. An
-RPU-hour is $0.374. After that `uv run mlh --aws status` says what the last seven days have cost.
+If it was real work, raise the limit in `infrastructure/redshift/variables.tf` and run
+`make aws-up`. An RPU-hour is $0.374. After that `uv run mlh --aws status` says what the last
+seven days have cost.
 
 ## `Still on the account: ...` after `make aws-down`
 
 Something was not deleted, and it may cost money. Run `make aws-down` again. If Terraform says
 that there is nothing to delete, it has lost its list, `infrastructure/terraform.tfstate`. Then
-delete the things by their names in the console, the workgroup and its namespace first, and the
-network last. `uv run python scripts/aws_account.py left` looks again.
+delete the things by their names in the console: first the workgroup, then a namespace of
+Redshift, and a network last. `uv run python scripts/aws_account.py left` looks again.
 
 ## Starting from nothing
 

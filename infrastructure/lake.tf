@@ -36,6 +36,19 @@ resource "aws_s3_bucket_lifecycle_configuration" "lake" {
       days_after_initiation = 1
     }
   }
+
+  # Athena writes down the answer to every question, and it is read once.
+  rule {
+    id     = "answers"
+    status = "Enabled"
+    filter {
+      prefix = "${local.answers}/"
+    }
+
+    expiration {
+      days = 1
+    }
+  }
 }
 
 resource "aws_glue_catalog_database" "loaded" {

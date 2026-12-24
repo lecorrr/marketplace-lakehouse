@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Literal, Self
 
 from psycopg.conninfo import make_conninfo
-from pydantic import Field, SecretStr, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from marketplace_lakehouse.errors import ConfigError
@@ -13,25 +13,56 @@ from marketplace_lakehouse.errors import ConfigError
 Role = Literal["postgres", "shop_owner", "shop_app", "lake_reader", "lake_cdc", "carrier_api"]
 
 
+class AthenaSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    workgroup: str
+
+
+class RedshiftSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    host: str
+    port: int = 5439
+    database: str
+    # The secret in which Redshift keeps its administrator's password, and the role with which it
+    # reads the lake.
+    secret: str
+    role: str
+
+
 class AwsSettings(BaseSettings):
     """Where the lake is on AWS. `make aws-up` writes the file with what Terraform has made. There
     is no secret in it."""
 
+    # MLH_AWS_REDSHIFT_HOST is the host of `redshift`.
     model_config = SettingsConfigDict(
-        env_prefix="MLH_AWS_", env_file=".env.aws", extra="forbid", frozen=True
+        env_prefix="MLH_AWS_",
+        env_file=".env.aws",
+        env_nested_delimiter="_",
+        env_nested_max_split=1,
+        extra="forbid",
+        frozen=True,
     )
 
     region: str
     bucket: str
     # The role that the platform takes on. It may touch the lake and nothing else.
     role: str
-    redshift_host: str
-    redshift_port: int = 5439
-    redshift_database: str
-    # The secret in which Redshift keeps its administrator's password, and the role with which it
-    # reads the lake.
-    redshift_secret: str
-    redshift_role: str
+    # Which of the two runs SQL on the lake.
+    athena: AthenaSettings | None = None
+    redshift: RedshiftSettings | None = None
+
+    @model_validator(mode="after")
+    def _one_engine(self) -> Self:
+        if (self.athena is None) == (self.redshift is None):
+            raise ValueError("the settings of one engine are needed, Athena's or Redshift's")
+        return self
+
+    @property
+    def engine(self) -> AthenaSettings | RedshiftSettings:
+        """Of the engine that there is."""
+        return self.athena or self.redshift  # type: ignore[return-value]  # by the rule above
 
 
 class Settings(BaseSettings):
@@ -144,7 +175,11 @@ def load_settings(*, on_aws: bool = False) -> Settings:
 
 def _problems(error: ValidationError, prefix: str) -> str:
     return "; ".join(
-        f"{prefix}{'_'.join(str(part) for part in problem['loc']).upper().removeprefix(prefix)}: "
-        f"{problem['msg']}"
+        f"{prefix}{_name(problem['loc']).removeprefix(prefix)}: {problem['msg']}"
         for problem in error.errors(include_input=False)
     )
+
+
+def _name(place: tuple[int | str, ...]) -> str:
+    """Of the variable that has the value. A rule about several of them has no place."""
+    return "_".join(str(part) for part in place).upper() or "*"

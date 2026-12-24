@@ -1,11 +1,6 @@
 -- The numbers of every day on every morning since: what a report would have said then. What was
 -- known on a morning never changes, so a run adds the mornings since the last one.
-{{ config(
-    materialized='incremental',
-    incremental_strategy='delete+insert',
-    unique_key='known_at',
-    on_schema_change='fail'
-) }}
+{{ config(**grows()) }}
 {% set since = last_known() %}
 
 with asked as (

@@ -1,10 +1,11 @@
 # dbt has an environment of its own: it pins older versions of packages that the platform uses.
 [project]
 name = "marketplace-warehouse"
-version = "0.6.0"
-description = "The marketplace's warehouse: dbt models for Trino and Amazon Redshift"
+version = "0.7.0"
+description = "The marketplace's warehouse: dbt models for Trino, Amazon Athena and Amazon Redshift"
 requires-python = ">=3.13,<3.14"
 dependencies = [
+    "dbt-athena>=1.11,<2",
     "dbt-core>=1.12,<2",
     "dbt-redshift>=1.11,<2",
     "dbt-trino>=1.12,<2",
@@ -12,3 +13,6 @@ dependencies = [
 
 [tool.uv]
 package = false
+# dbt-athena asks for mmh3 below 4.2, and nobody has built that for this Python: every machine, and
+# Airflow's image, would need a compiler. The one function that it takes from there is as before.
+override-dependencies = ["mmh3>=5.3,<6"]

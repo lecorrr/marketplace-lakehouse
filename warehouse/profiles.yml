@@ -13,7 +13,20 @@ marketplace:
       database: "{{ env_var('MLH_WAREHOUSE', 'marketplace') }}"
       schema: marts
       threads: 4
-    # The one on AWS, for `mlh --aws dbt`. There is no default for where it is.
+    # The two on AWS, for `mlh --aws dbt`. There is no default for where they are.
+    athena:
+      type: athena
+      # The keys are where AWS's own library looks for them first, in the environment.
+      region_name: "{{ env_var('MLH_ATHENA_REGION', '') }}"
+      work_group: "{{ env_var('MLH_WAREHOUSE', 'marketplace') }}"
+      # Glue, by the name that it has in Athena's SQL.
+      database: awsdatacatalog
+      schema: marts
+      # Each table gets a folder in the lake's bucket, and never one that another table has had.
+      s3_data_dir: "{{ env_var('MLH_ATHENA_TABLES', '') }}"
+      s3_data_naming: schema_table_unique
+      poll_interval: 0.5
+      threads: 4
     redshift:
       type: redshift
       host: "{{ env_var('MLH_REDSHIFT_HOST', '') }}"

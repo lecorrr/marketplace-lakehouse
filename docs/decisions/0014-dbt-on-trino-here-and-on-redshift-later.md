@@ -31,3 +31,6 @@ none for Trino.
 **Consequences.** Nobody needs an account at AWS to work on a model. A function that only one
 engine has can be used only inside a macro. A test fails when a model uses a function that nobody
 has looked up in Redshift's documentation, or something that this documentation rules out.
+
+**Since 0.7.0** there is a third engine, Amazon Athena, and it is the first choice on AWS:
+[decision 22](0022-athena-unless-redshift-is-asked-for.md).

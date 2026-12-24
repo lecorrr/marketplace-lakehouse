@@ -9,6 +9,7 @@ import trino
 
 from marketplace_lakehouse.config import Settings
 from marketplace_lakehouse.errors import LakeError
+from marketplace_lakehouse.lake.place import Cost
 
 _NO_SUCH = {"TABLE_NOT_FOUND", "SCHEMA_NOT_FOUND"}
 
@@ -63,6 +64,9 @@ class Trino:
             "MLH_TRINO_HOST": settings.trino_host,
             "MLH_TRINO_PORT": str(settings.trino_port),
         }
+
+    def cost(self) -> Cost | None:
+        return None
 
     def _run(
         self,

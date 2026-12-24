@@ -34,9 +34,32 @@
 {%- endmacro %}
 
 
-{# How far the table that is being built goes. What was known until then never changes, so a run
-   adds what has become known since. The last moment itself is taken again: another source can have
-   been loaded in it.
+{# The configuration of a table that only grows. What was known at some moment never changes, so a
+   run adds what has become known since the last one. The last moment itself is taken again: another
+   source can have been loaded in it.
+
+   dbt's adapters for Trino and Redshift delete what a run brings again, and then insert it. The one
+   for Athena can only insert, so there `forget` is the statement that deletes, and it comes first.
+   Should the run end before the rest is done, the next one begins a moment earlier. #}
+{% macro grows(unique_key='known_at', forget='{{ forget_the_last_moment() }}') -%}
+    {%- set how = {
+        'materialized': 'incremental',
+        'incremental_strategy': 'delete+insert',
+        'unique_key': unique_key,
+        'on_schema_change': 'fail',
+    } -%}
+    {%- if target.type == 'athena' -%}
+        {%- do how.update({'incremental_strategy': 'append', 'pre_hook': forget}) -%}
+    {%- endif -%}
+    {{ return(how) }}
+{%- endmacro %}
+
+{% macro forget_the_last_moment() -%}
+    {% if is_incremental() %}delete from {{ this }} where known_at >= {{ last_known() }}{% endif %}
+{%- endmacro %}
+
+
+{# How far the table that is being built goes.
 
    This is a value and not a subquery, so that an engine can leave out files without opening them. #}
 {% macro last_known() -%}
@@ -50,6 +73,17 @@
     {{ return(_asked_for(
         "select " ~ midnight ~ " from " ~ table ~ " where _known_from >= " ~ since if is_incremental() else none
     )) }}
+{%- endmacro %}
+
+
+{# Deletes the days about which something has become known since then. They are made again. #}
+{% macro forget_the_days_with_news(table, happened_at) -%}
+    {% if is_incremental() -%}
+        delete from {{ this }} where day in (
+            select {{ day_of(happened_at) }} from {{ source('history', table) }}
+            where _known_from >= {{ last_known() }}
+        )
+    {%- endif %}
 {%- endmacro %}
 
 
@@ -68,8 +102,12 @@
 {%- endmacro %}
 
 
-{# A view of the lake's tables is bound to them, as every view is, unless the engine is Redshift: it
-   allows a view of tables outside of it only `with no schema binding`. #}
-{% macro binds_views_of_the_lake() -%}
-    {{ return(target.type != 'redshift') }}
+{# The configuration of a view of the lake's tables. Redshift allows a view of tables outside of it
+   only `with no schema binding`. Athena's views cannot have times as exact as ours, so there it is a
+   table. #}
+{% macro view_of_the_lake() -%}
+    {{ return(
+        {'materialized': 'table'} if target.type == 'athena'
+        else {'materialized': 'view', 'bind': target.type != 'redshift'}
+    ) }}
 {%- endmacro %}

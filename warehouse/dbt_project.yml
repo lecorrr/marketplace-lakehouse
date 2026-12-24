@@ -10,14 +10,12 @@ vars:
 
 models:
   marketplace:
-    # What each load has changed about a day. What was known at some moment never changes, so these
-    # tables only grow. The last moment is taken again: another source can have been loaded in it.
+    # What dbt's adapter for Athena would make otherwise are tables that nothing can be deleted from.
+    +table_type: "{{ 'iceberg' if target.type == 'athena' else none }}"
+    # What the marts are made from: above all, what each load has changed about a day.
     prep:
       +schema: prep
-      +materialized: incremental
-      +incremental_strategy: delete+insert
-      +unique_key: known_at
-      +on_schema_change: fail
+      +materialized: table
     # What analysts and reports use.
     marts:
       +schema: marts

@@ -1,0 +1,80 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "AskAthena",
+      "Effect": "Allow",
+      "Action": [
+        "athena:GetWorkGroup",
+        "athena:StartQueryExecution",
+        "athena:StopQueryExecution",
+        "athena:GetQueryExecution",
+        "athena:GetQueryResults",
+        "athena:ListQueryExecutions",
+        "athena:BatchGetQueryExecution"
+      ],
+      "Resource": "${workgroup}"
+    },
+    {
+      "Sid": "FindTheBucket",
+      "Effect": "Allow",
+      "Action": ["s3:GetBucketLocation", "s3:ListBucketMultipartUploads"],
+      "Resource": "${bucket}"
+    },
+    {
+      "Sid": "ReadAndWriteFiles",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject",
+        "s3:PutObject",
+        "s3:DeleteObject",
+        "s3:AbortMultipartUpload",
+        "s3:ListMultipartUploadParts"
+      ],
+      "Resource": ["${bucket}/${answers}/*", "${bucket}/prep/*", "${bucket}/marts/*"]
+    },
+    {
+      "Sid": "ReadTables",
+      "Effect": "Allow",
+      "Action": ["glue:Get*", "glue:BatchGet*"],
+      "Resource": [
+        "${glue}:catalog",
+        "${glue}:database/history",
+        "${glue}:database/prep",
+        "${glue}:database/marts",
+        "${glue}:table/history/*",
+        "${glue}:table/prep/*",
+        "${glue}:table/marts/*"
+      ]
+    },
+    {
+      "Sid": "KeepTables",
+      "Effect": "Allow",
+      "Action": [
+        "glue:CreateTable",
+        "glue:UpdateTable",
+        "glue:DeleteTable",
+        "glue:DeleteTableVersion"
+      ],
+      "Resource": [
+        "${glue}:catalog",
+        "${glue}:database/prep",
+        "${glue}:database/marts",
+        "${glue}:table/prep/*",
+        "${glue}:table/marts/*"
+      ]
+    },
+    {
+      "Sid": "SeeWhichDatabasesThereAre",
+      "Effect": "Allow",
+      "Action": ["glue:GetDatabase", "glue:GetDatabases"],
+      "Resource": ["${glue}:catalog", "${glue}:database/*"]
+    },
+    {
+      "Sid": "MakeTheOneThatAthenaMayLookFor",
+      "Effect": "Allow",
+      "Action": "glue:CreateDatabase",
+      "Resource": ["${glue}:catalog", "${glue}:database/default"]
+    }
+  ]
+}

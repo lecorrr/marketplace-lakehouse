@@ -8,15 +8,11 @@ nobody has written down about Redshift it cannot know, so this is a rehearsal an
 
 from __future__ import annotations
 
-import json
-import os
 import re
-import subprocess
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from multiprocessing import AuthenticationError
 from multiprocessing.connection import Connection, Listener
-from pathlib import Path
 from threading import Lock, Thread
 
 import duckdb
@@ -26,9 +22,6 @@ from sqlglot import exp
 from sqlglot.generators.redshift import RedshiftGenerator
 
 from marketplace_lakehouse.lake.aws import GlueLake
-
-_ROOT = Path(__file__).resolve().parents[2]
-_WAREHOUSE = _ROOT / "warehouse"
 
 _EXTERNAL_SCHEMA = re.compile(
     r"^CREATE EXTERNAL SCHEMA IF NOT EXISTS (\w+) FROM DATA CATALOG DATABASE '(\w+)' "
@@ -223,19 +216,3 @@ class StandIn:
 
 def _without_zone(field: pa.Field) -> pa.Field:
     return field.with_type(pa.timestamp("us")) if pa.types.is_timestamp(field.type) else field
-
-
-def compiled(target: Path) -> dict[str, str]:
-    """What dbt would send to Redshift: the SQL of every model and test by its name."""
-    subprocess.run(
-        [
-            _WAREHOUSE / ".venv" / "bin" / "python",
-            _ROOT / "tests" / "support" / "compile_for_redshift.py",
-            target,
-        ],
-        cwd=_WAREHOUSE,
-        env=os.environ | {"DBT_PROFILES_DIR": str(_WAREHOUSE), "DBT_LOG_PATH": str(target)},
-        check=True,
-    )
-    nodes = json.loads((target / "manifest.json").read_text())["nodes"].values()
-    return {node["name"]: node["compiled_code"] for node in nodes}

@@ -1,12 +1,9 @@
 -- What a visitor did in one go: half an hour without an event ends a session, and so does midnight.
 -- Phones report some events days later. Then the sessions of those days are made again, and only of
 -- those.
-{{ config(
-    materialized='incremental',
-    incremental_strategy='delete+insert',
-    unique_key='day',
-    on_schema_change='fail'
-) }}
+{{ config(**grows(
+    unique_key='day', forget='{{ forget_the_days_with_news("clicks", "happened_at") }}'
+)) }}
 {% if target.type == 'trino' %}{{ config(properties={'partitioning': "ARRAY['day']"}) }}{% endif %}
 {% set since = last_known() %}
 
@@ -46,13 +43,13 @@ numbered as (
 select
     day, visitor_id, session_number,
     max(device) as device,
-    min(happened_at) as began_at, max(happened_at) as ended_at,
+    {{ stored('min(happened_at)') }} as began_at, {{ stored('max(happened_at)') }} as ended_at,
     count(*) as events,
     sum(case when "type" = 'search' then 1 else 0 end) as searches,
     sum(case when "type" = 'view_product' then 1 else 0 end) as product_views,
     sum(case when "type" = 'add_to_cart' then 1 else 0 end) as added_to_cart,
     max(order_id) as order_id,
     -- Since when all of it is known.
-    max(_known_from) as known_at
+    {{ stored('max(_known_from)') }} as known_at
 from numbered
 group by day, visitor_id, session_number

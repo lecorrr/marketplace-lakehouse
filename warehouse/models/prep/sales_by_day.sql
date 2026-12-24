@@ -1,3 +1,4 @@
+{{ config(**grows()) }}
 {% set since = last_known() %}
 
 select

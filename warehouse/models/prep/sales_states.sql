@@ -1,6 +1,5 @@
 -- Every item sold, in every state in which the lake has known it: kept or cancelled, and with one
 -- commission or another. The state was the known one from `known_from` until just before `known_to`.
-{{ config(materialized='table') }}
 
 with items as (
     {{ known('order_items') }}
@@ -42,13 +41,14 @@ rated as (
 )
 
 select
-    item_id, order_id, offer_id, product_id, seller_id, customer_id, category_id, placed_at, day,
-    quantity, unit_price, turnover, cancelled_at, commission_percent,
+    item_id, order_id, offer_id, product_id, seller_id, customer_id, category_id,
+    {{ stored('placed_at') }} as placed_at, day, quantity, unit_price, turnover,
+    {{ stored('cancelled_at') }} as cancelled_at, commission_percent,
     case when cancelled_at is null then turnover else 0 end as turnover_kept,
     -- Charged for each item, in whole kopecks. A product is exact, and a quotient may not be.
     case when cancelled_at is null
         then cast(round(turnover * commission_percent * 0.01, 2) as decimal(18, 2)) else 0
     end as commission,
-    known_from, known_to
+    {{ stored('known_from') }} as known_from, {{ stored('known_to') }} as known_to
 from rated
 where known_from < known_to

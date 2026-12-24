@@ -41,8 +41,7 @@ from marketplace_lakehouse.history.tables import HISTORY, versions_of
 from marketplace_lakehouse.lake.aws import LakeOnAws
 from marketplace_lakehouse.lake.bronze import BRONZE, bronze_tables, set_aside, unfinished
 from marketplace_lakehouse.lake.here import LakeHere
-from marketplace_lakehouse.lake.place import Engine, Lake
-from marketplace_lakehouse.lake.redshift import Charged, Redshift
+from marketplace_lakehouse.lake.place import Cost, Engine, Lake
 from marketplace_lakehouse.lake.tables import LakeTable
 from marketplace_lakehouse.lake.trino import Trino
 from marketplace_lakehouse.lake.upkeep import Tidied, tidy
@@ -271,8 +270,8 @@ class Lab:
         trino = self.lake.engine
         if not isinstance(trino, Trino):
             raise LakeError(
-                "Trino looks after the files, and Redshift cannot. A lake that stays on AWS would "
-                "leave it to the optimizers that Glue has for a table"
+                "Trino looks after the files, and there is none on AWS. A lake that stays there "
+                "would leave it to the optimizers that Glue has for a table"
             )
         trino.prepare()
         return self._tidy(trino, keep)
@@ -300,10 +299,9 @@ class Lab:
     def statements(self, seller: int) -> list[dict[str, Any]]:
         return statements_of(self.engine, seller)
 
-    def charged(self) -> Charged | None:
-        """What the engine has cost lately. The one on this machine costs nothing."""
-        engine = self.engine
-        return engine.charged() if isinstance(engine, Redshift) else None
+    def cost(self) -> Cost | None:
+        """Of the engine, lately. The one on this machine costs nothing."""
+        return self.engine.cost()
 
     def shop_at(self, moment: datetime, known_at: datetime | None) -> dict[str, object]:
         return shop_at(self.catalog, self.contracts, moment, known_at)

@@ -379,9 +379,9 @@ def _status(options: argparse.Namespace) -> bool:
 
 
 def _tell_what_it_costs(lab: Lab) -> None:
-    charged = lab.charged()
-    if charged is not None:
-        report.print_charged(charged)
+    cost = lab.cost()
+    if cost is not None:
+        report.print_cost(cost)
 
 
 def _demo(options: argparse.Namespace) -> bool:

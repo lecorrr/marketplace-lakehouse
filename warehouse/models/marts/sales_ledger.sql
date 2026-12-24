@@ -1,12 +1,7 @@
 -- One entry for each time an item's money changed: it was sold, cancelled, returned, its commission
 -- was corrected, or the shop has removed it from the order. Nothing here is ever changed. A
 -- correction is one more entry, and the entries up to some moment add up to what was known then.
-{{ config(
-    materialized='incremental',
-    incremental_strategy='delete+insert',
-    unique_key='known_at',
-    on_schema_change='fail'
-) }}
+{{ config(**grows()) }}
 {% set since = last_known() %}
 
 with states as (
@@ -66,7 +61,7 @@ entries as (
 )
 
 select
-    known_at,
+    {{ stored('known_at') }} as known_at,
     -- Of the order, or of the return.
     day,
     case
