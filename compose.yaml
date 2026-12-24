@@ -235,7 +235,7 @@ services:
 
   connect:
     <<: *service
-    image: quay.io/debezium/connect:3.7.1.Final
+    image: quay.io/debezium/connect:3.8.0.Final
     environment:
       BOOTSTRAP_SERVERS: kafka:9092
       GROUP_ID: connect
