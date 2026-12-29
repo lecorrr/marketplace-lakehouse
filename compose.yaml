@@ -55,7 +55,7 @@ services:
   # The marketplace's own database. In real life it belongs to another team.
   shop-db:
     <<: *service
-    image: postgres:18
+    image: postgres:19
     command:
       - postgres
       - --wal_level=logical
@@ -125,7 +125,7 @@ services:
 
   catalog-db:
     <<: *service
-    image: postgres:18
+    image: postgres:19
     environment:
       POSTGRES_DB: catalog
       POSTGRES_PASSWORD: ${MLH_CATALOG_DB_PASSWORD:?run make env}
@@ -297,7 +297,7 @@ services:
   airflow-db:
     <<: *service
     profiles: [airflow]
-    image: postgres:18
+    image: postgres:19
     environment:
       POSTGRES_DB: airflow
       POSTGRES_PASSWORD: ${MLH_AIRFLOW_DB_PASSWORD:?run make env}
